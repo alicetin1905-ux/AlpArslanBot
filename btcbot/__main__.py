@@ -1,0 +1,109 @@
+"""CLI:
+    python -m btcbot once     # 1 analyse-ronde, geen orders
+    python -m btcbot run      # bot laten draaien (paper of live volgens config)
+    python -m btcbot status   # equity, open positie en trade-historie
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+from datetime import datetime, timezone
+
+from .config import load_config, load_dotenv
+
+
+def fmt_ts(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def print_cycle(rec: dict) -> None:
+    sig = {1: "+1 LONG ", 0: " 0  --  ", -1: "-1 SHORT"}
+    print(f"\n=== {fmt_ts(rec['ts'])} | BTC {rec['price']:,.1f} | ATR {rec['atr']:,.1f} "
+          f"| equity {rec['equity']:,.2f} USDT ===")
+    print(f"{'agent':<15}{'score':>8}  {'signaal':<9} details")
+    for a in rec["agents"]:
+        if not a["ok"]:
+            print(f"{a['name']:<15}{'--':>8}  {'FOUT':<9} {a['error']}")
+            continue
+        brief = ", ".join(f"{k}={v}" for k, v in list(a["details"].items())[:4]
+                          if not isinstance(v, dict))
+        if not brief:  # trend agent: per timeframe
+            brief = ", ".join(f"{tf}={v['score']}" for tf, v in a["details"].items())
+        print(f"{a['name']:<15}{a['score']:>+8.1f}  {sig[a['signal']]:<9} {brief}")
+    d = rec["decision"]
+    print(f"--> stemmen long {d['votes_long']} / short {d['votes_short']} | "
+          f"gewogen score {d['weighted_score']:+.1f} | agents ok {d['agents_ok']}")
+    print(f"--> TRADE AGENT: {d['action']} - {d['reason']}")
+    if d["plan"]:
+        p = d["plan"]
+        print(f"    plan: {p['side']} {p['qty']} BTC @ {p['entry_price']:,.1f} | SL {p['stop_loss']:,.1f} "
+              f"| TP {p['take_profit']:,.1f} | {p['leverage']}x | risico {p['risk_usdt']} USDT")
+    for t in rec.get("closed_by_sl_tp", []):
+        print(f"    gesloten door {t['reason']}: PnL {t['pnl']:+.2f} USDT")
+    ex = rec.get("executed") or {}
+    if "opened" in ex:
+        o = ex["opened"]
+        print(f"    >> GEOPEND: {o['side']} {o['qty']} BTC @ {o['entry_price']:,.1f}")
+    elif ex.get("closed"):
+        c = ex["closed"]
+        print(f"    >> GESLOTEN @ {c['exit_price']:,.1f}: PnL {c['pnl']:+.2f} USDT")
+    elif "moved_stop" in ex:
+        print(f"    >> STOP VERPLAATST naar {ex['moved_stop']:,.1f}")
+    elif "error" in ex:
+        print(f"    !! FOUT bij uitvoeren: {ex['error']}")
+
+
+def cmd_status(cfg: dict) -> None:
+    from .brokers.base import StateStore
+    state = StateStore(cfg["paths"]["state_file"]).load()
+    if not state:
+        print("Nog geen state - start eerst de bot.")
+        return
+    trades = state.get("trades", [])
+    wins = [t for t in trades if t["pnl"] > 0]
+    total = sum(t["pnl"] for t in trades)
+    if "equity" in state:
+        print(f"Equity: {state['equity']:,.2f} USDT (start {state.get('starting_equity', 0):,.2f})")
+    print(f"Trades: {len(trades)} | winrate {len(wins) / len(trades) * 100 if trades else 0:.0f}% "
+          f"| totaal PnL {total:+.2f} USDT")
+    if state.get("position"):
+        p = state["position"]
+        print(f"Open: {p['side']} {p['qty']} BTC @ {p['entry_price']:,.1f} SL {p['stop_loss']:,.1f} "
+              f"TP {p['take_profit']:,.1f}")
+    for t in trades[-10:]:
+        print(f"  {fmt_ts(t['closed_at'])} {t['side']:<5} {t['entry_price']:>10,.1f} -> "
+              f"{t['exit_price']:>10,.1f}  {t['pnl']:+8.2f}  {t['reason']}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="btcbot", description="Multi-agent BTC futures bot")
+    parser.add_argument("command", choices=["once", "run", "status"])
+    parser.add_argument("-c", "--config", default="config.yaml")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    load_dotenv()
+    cfg = load_config(args.config)
+
+    if args.command == "status":
+        cmd_status(cfg)
+        return
+
+    from .engine import Engine
+    if args.command == "once":
+        cfg = {**cfg, "mode": "paper"}  # analysis only: never touch a live account
+        try:
+            print_cycle(Engine(cfg).cycle(execute=False))
+        except Exception as exc:
+            raise SystemExit(f"Analyse mislukt: {exc}") from None
+        return
+
+    if cfg["mode"] == "live" and not cfg["live"]["demo"]:
+        print("!!! LIVE MODE MET ECHT GELD !!!")
+    Engine(cfg).run_forever(on_cycle=print_cycle)
+
+
+if __name__ == "__main__":
+    main()

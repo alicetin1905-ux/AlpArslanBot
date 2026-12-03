@@ -1,0 +1,130 @@
+# AlpArslanBot – Multi-agent BTC Futures bot
+
+Een bot voor Binance USDT-M Futures (BTCUSDT): **5 data-agents** verzamelen elk hun eigen data en geven een
+score. Een aparte **Trade agent** beslist met eigen regels of er een trade geopend, beheerd of gesloten wordt.
+
+> ⚠️ Standaard draait de bot in **paper mode** (nep-geld). Futures met leverage zijn zeer risicovol.
+> Test lang in paper/demo voordat je echt geld gebruikt. Dit is geen financieel advies.
+
+## Architectuur
+
+```
+            ┌───────────────┐ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐
+ data  ───► │ 1. Trend      │ │ 2. Derivatives│ │ 3. Open Int.  │ │ 4. Orderflow  │ │ 5. Sentiment  │
+            │ candles/EMA   │ │ funding + L/S │ │ OI vs prijs   │ │ CVD + orderb. │ │ Fear & Greed  │
+            └──────┬────────┘ └──────┬────────┘ └──────┬────────┘ └──────┬────────┘ └──────┬────────┘
+                   │ score -100..+100  →  signaal +1 / 0 / -1 (via threshold)              │
+                   └──────────────┬────────────────┴─────────────────┴─────────────────────┘
+                                  ▼
+                       ┌─────────────────────┐   eigen regels: stemmen, gewogen score,
+                       │     TRADE AGENT     │   veto, cooldown, dagverlies-limiet,
+                       └──────────┬──────────┘   ATR stop-loss, R:R take-profit, sizing
+                                  ▼
+                       ┌─────────────────────┐
+                       │ Broker: paper / live│  (live = Binance via ccxt, SL/TP op de exchange)
+                       └─────────────────────┘
+```
+
+### De 5 agents
+
+| # | Agent | Data (Binance / alternative.me) | Logica |
+|---|-------|------|--------|
+| 1 | `trend` | Candles 15m / 1h / 4h | Prijs vs EMA200, EMA20 vs EMA50, MACD-histogram, helling EMA50 |
+| 2 | `derivatives` | Funding rate, global L/S-ratio, top-trader L/S-ratio | Contrarian: hoge funding / retail massaal long = bearish; smart money longer dan retail = bullish |
+| 3 | `open_interest` | Open interest historie + prijs | Prijs ↑ + OI ↑ = sterke bull, prijs ↓ + OI ↑ = sterke bear, OI ↓ = zwakke beweging |
+| 4 | `orderflow` | Taker buy/sell volume (CVD) 5m, orderboek-diepte | Netto agressieve kopers/verkopers + bid/ask-onbalans rond de prijs |
+| 5 | `sentiment` | Crypto Fear & Greed index | Contrarian: extreme angst = bullish, extreme hebzucht = bearish |
+
+Elke agent geeft een **score van -100 tot +100**. Is de score ≥ `threshold` → **+1**, ≤ `-threshold` → **-1**, anders **0**.
+Valt de data van een agent weg, dan telt die agent als "niet ok" (signaal 0) en crasht de bot niet.
+
+### Regels van de Trade agent (alles instelbaar in `config.yaml`)
+
+**Openen LONG** (SHORT is gespiegeld) – *alle* voorwaarden moeten waar zijn:
+1. minimaal `min_agents_ok` agents hebben geldige data (standaard 4)
+2. minimaal `min_votes` agents geven **+1** (standaard 3)
+3. maximaal `max_opposing` agents geven **-1** (standaard 0)
+4. gewogen totaalscore ≥ `min_weighted_score` (standaard +25)
+5. geen `veto_agents` tegen de richting in (standaard: `trend`)
+6. geen cooldown actief na de vorige trade en dagelijks verlieslimiet niet bereikt
+
+**Risk management**
+- Stop-loss = `stop_atr_mult` × ATR(14, 1h), minimaal `min_stop_pct` van de prijs
+- Take-profit = `take_profit_rr` × risico (standaard 1:2)
+- Positiegrootte zo dat je bij de stop max. `risk_per_trade_pct` (1%) van je equity verliest, met `max_leverage` als plafond
+- Stop naar break-even bij +`breakeven_at_r` R
+- Na `max_daily_loss_pct` verlies op een dag: geen nieuwe trades meer tot 00:00 UTC
+
+**Sluiten**
+- SL of TP geraakt, of
+- `exit_on_opposite_votes` agents wijzen tegen de positie in, of de gewogen score is `exit_weighted_score` tegen je.
+
+## Installatie
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+## Gebruik
+
+```bash
+python -m btcbot once     # 1 analyse-ronde: toont alle agent-scores + beslissing, plaatst GEEN orders
+python -m btcbot run      # bot draait elke loop_interval_seconds (paper of live volgens config)
+python -m btcbot status   # equity, open positie, laatste trades
+```
+
+Voorbeeld-uitvoer:
+
+```
+=== 2026-12-03 00:00 UTC | BTC 90,000.0 | ATR 499.5 | equity 999.41 USDT ===
+agent             score  signaal   details
+trend             +68.3  +1 LONG   15m=68.3, 1h=68.3, 4h=68.3
+derivatives       +67.2  +1 LONG   funding_rate=-0.0002, avg_funding=-0.0002, global_ls_ratio=0.7, ...
+open_interest    +100.0  +1 LONG   oi_change_pct=5.0, price_change_pct=2.26, conviction=1.0, regime=nieuwe longs
+orderflow        +100.0  +1 LONG   delta_ratio=0.2, recent_delta_ratio=0.2, book_imbalance=0.3, ...
+sentiment         +87.5  +1 LONG   fear_greed=15, week_avg=50.0, mode=contrarian
+--> stemmen long 5 / short 0 | gewogen score +82.9 | agents ok 5
+--> TRADE AGENT: OPEN_LONG - LONG: 5 agents eens, gewogen score +82.9
+    plan: long 0.013 BTC @ 90,000.0 | SL 89,250.7 | TP 91,498.5 | 2x | risico 9.74 USDT
+```
+
+Elke ronde wordt volledig gelogd in `logs/decisions.jsonl` (alle scores, details en beslissingen) –
+handig om achteraf te analyseren welke agents goed voorspellen. De paper-state staat in `state/state.json`.
+
+### Live trading (op eigen risico)
+
+1. Maak API keys aan (alleen *Futures* rechten, **geen** opname-rechten, IP-whitelist aanzetten).
+2. `cp .env.example .env` en vul de keys in.
+3. In `config.yaml`: `mode: live` en eerst `live.demo: true` (Binance demo trading).
+4. Pas na langdurig testen: `live.demo: false`.
+
+In live mode plaatst de bot direct na de entry een reduce-only **stop-loss en take-profit op de exchange**,
+zodat je positie beschermd is als de bot crasht. Lukt het plaatsen van SL/TP niet, dan sluit de bot de positie meteen.
+Gebruik **one-way mode** (geen hedge mode) op Binance.
+
+## Tests
+
+```bash
+python -m pytest -q
+```
+
+De tests gebruiken synthetische marktdata, dus er is geen internet nodig.
+
+## Projectstructuur
+
+```
+btcbot/
+  agents/        trend, derivatives, open_interest, orderflow, sentiment (+ base)
+  data/          Binance futures client, Fear & Greed client
+  trader/        trade_agent (regels), risk (sizing/SL/TP), models
+  brokers/       paper (simulatie), binance_live (ccxt)
+  engine.py      orchestratie van 1 ronde + loop
+  __main__.py    CLI
+config.yaml      alle drempels, gewichten en regels
+```
+
+## Een eigen agent toevoegen
+
+Maak een klasse die `Agent` uitbreidt, implementeer `analyze()` → `(score, details)`, voeg hem toe aan
+`AGENT_CLASSES` in `btcbot/agents/__init__.py` en zet een blok onder `agents:` in `config.yaml`.
