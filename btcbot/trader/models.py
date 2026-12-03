@@ -12,6 +12,7 @@ class TradePlan:
     take_profit: float
     leverage: int
     risk_usdt: float
+    notes: dict = field(default_factory=dict)   # where SL/TP came from (ATR / liq-cluster)
 
     def to_dict(self) -> dict:
         return asdict(self)

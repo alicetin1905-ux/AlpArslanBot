@@ -52,6 +52,13 @@ class TradeAgent:
         weighted = sum(r.score * r.weight for r in ok) / total_w if total_w else 0.0
         return votes_long, votes_short, round(weighted, 2), ok
 
+    @staticmethod
+    def _liquidation_clusters(ok: list[AgentResult]) -> dict | None:
+        for r in ok:
+            if r.name == "liquidations" and r.details.get("clusters_above") is not None:
+                return r.details
+        return None
+
     def _entry_checks(self, direction: int, votes_for: int, votes_against: int,
                       weighted: float, ok: list[AgentResult]) -> dict[str, bool]:
         rules = self.r["long" if direction == 1 else "short"]
@@ -86,7 +93,8 @@ class TradeAgent:
 
         for side, action, checks in (("long", OPEN_LONG, long_checks), ("short", OPEN_SHORT, short_checks)):
             if all(checks.values()):
-                plan = self.risk.build_plan(side, ctx.price, ctx.atr, account.equity)
+                plan = self.risk.build_plan(side, ctx.price, ctx.atr, account.equity,
+                                            clusters=self._liquidation_clusters(ok))
                 if plan is None:
                     return Decision(WAIT, f"{side} signaal, maar positie te klein voor min_qty",
                                     checks=checks, **base)

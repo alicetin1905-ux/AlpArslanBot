@@ -76,6 +76,23 @@ agents:
         - https://www.theblock.co/rss.xml
         - https://cryptoslate.com/feed/
 
+  liquidations:          # 6. Geschatte liquidation clusters (magneet-effect)
+    enabled: true
+    threshold: 30
+    weight: 1.0
+    period: 5m
+    bars: 500                    # 500 x 5m = ~41 uur open interest-historie
+    leverage_tiers:              # aangenomen verdeling van hefboom over posities
+      10: 0.30
+      25: 0.30
+      50: 0.25
+      100: 0.15
+    maintenance_margin: 0.004    # 0,4% onderhoudsmarge (Binance BTC, kleine posities)
+    bin_pct: 0.25                # clusters gegroepeerd per 0,25% prijs
+    max_distance_pct: 6.0        # alleen clusters binnen +/-6% van de prijs
+    decay_pct: 2.0               # dichterbij = sterkere magneet (halveert ca. per 1,4%)
+    imbalance_ref: 0.6           # onbalans boven/onder die als 'sterk' geldt
+
 # -------------------------------------------------------------
 #  Trade agent - eigen regels om een trade te openen/sluiten
 # -------------------------------------------------------------
@@ -112,6 +129,15 @@ risk:
   min_qty: 0.001
   fee_rate: 0.0005               # taker fee (paper)
   slippage_bps: 2                # gesimuleerde slippage (paper)
+  liquidation_levels:            # Trade agent gebruikt liq-clusters voor SL/TP
+    enabled: true
+    min_cluster_share: 0.10      # cluster telt als >= 10% van alle geschatte liquidaties
+    tp_front_run_pct: 0.15       # take-profit 0,15% VOOR de cluster (vult eerder)
+    tp_min_rr: 1.5               # cluster-TP alleen als R:R tussen 1,5 ...
+    tp_max_rr: 4.0               # ... en 4 ligt, anders ATR-TP
+    sl_buffer_pct: 0.2           # stop 0,2% VOORBIJ een cluster
+    sl_cluster_zone_atr: 0.75    # cluster binnen 0,75 ATR van de stop -> stop erachter
+    max_stop_atr_mult: 3.0       # stop nooit verder dan 3 x ATR
 
 live:
   demo: true                     # true = Binance demo/testnet, false = ECHT GELD

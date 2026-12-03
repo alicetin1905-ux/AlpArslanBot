@@ -27,6 +27,10 @@ DEFAULTS: dict[str, Any] = {
                       "news": {"enabled": True, "weight": 0.5, "lookback_hours": 24,
                                "half_life_hours": 6, "min_articles": 5, "score_ref": 0.35,
                                "cache_minutes": 5, "feeds": None}},
+        "liquidations": {"enabled": True, "threshold": 30, "weight": 1.0, "period": "5m", "bars": 500,
+                         "leverage_tiers": None,  # None = liquidation_map.DEFAULT_TIERS
+                         "maintenance_margin": 0.004, "bin_pct": 0.25, "max_distance_pct": 6.0,
+                         "decay_pct": 2.0, "imbalance_ref": 0.6, "report_clusters": 8},
     },
     "trade_agent": {
         "min_agents_ok": 4,
@@ -52,6 +56,9 @@ DEFAULTS: dict[str, Any] = {
         "min_qty": 0.001,
         "fee_rate": 0.0005,
         "slippage_bps": 2,
+        "liquidation_levels": {"enabled": True, "min_cluster_share": 0.10, "tp_front_run_pct": 0.15,
+                               "tp_min_rr": 1.5, "tp_max_rr": 4.0, "sl_buffer_pct": 0.2,
+                               "sl_cluster_zone_atr": 0.75, "max_stop_atr_mult": 3.0},
     },
     "live": {"demo": True, "margin_mode": "isolated"},
     "paths": {"state_file": "state/state.json", "journal_file": "logs/decisions.jsonl"},

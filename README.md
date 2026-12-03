@@ -1,6 +1,6 @@
 # AlpArslanBot – Multi-agent BTC Futures bot
 
-Een bot voor Binance USDT-M Futures (BTCUSDT): **5 data-agents** verzamelen elk hun eigen data en geven een
+Een bot voor Binance USDT-M Futures (BTCUSDT): **6 data-agents** verzamelen elk hun eigen data en geven een
 score. Een aparte **Trade agent** beslist met eigen regels of er een trade geopend, beheerd of gesloten wordt.
 
 > ⚠️ Standaard draait de bot in **paper mode** (nep-geld). Futures met leverage zijn zeer risicovol.
@@ -9,23 +9,23 @@ score. Een aparte **Trade agent** beslist met eigen regels of er een trade geope
 ## Architectuur
 
 ```
-            ┌───────────────┐ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐
- data  ───► │ 1. Trend      │ │ 2. Derivatives│ │ 3. Open Int.  │ │ 4. Orderflow  │ │ 5. Sentiment  │
-            │ candles/EMA   │ │ funding + L/S │ │ OI vs prijs   │ │ CVD + orderb. │ │ F&G + nieuws  │
-            └──────┬────────┘ └──────┬────────┘ └──────┬────────┘ └──────┬────────┘ └──────┬────────┘
-                   │ score -100..+100  →  signaal +1 / 0 / -1 (via threshold)              │
-                   └──────────────┬────────────────┴─────────────────┴─────────────────────┘
-                                  ▼
+            ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
+ data  ───► │ 1. Trend    │ │ 2. Derivat. │ │ 3. Open Int.│ │ 4. Orderflow│ │ 5. Sentiment│ │ 6. Liquid.  │
+            │ candles/EMA │ │ funding+L/S │ │ OI vs prijs │ │ CVD+orderb. │ │ F&G+nieuws  │ │ clusters    │
+            └──────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬──────┘
+                   │      score -100..+100  →  signaal +1 / 0 / -1 (via threshold)               │
+                   └──────────────┬──────────────┴───────────────┴───────────────┴───────────────┘
+                                  ▼                                    (+ cluster-niveaus voor SL/TP)
                        ┌─────────────────────┐   eigen regels: stemmen, gewogen score,
                        │     TRADE AGENT     │   veto, cooldown, dagverlies-limiet,
-                       └──────────┬──────────┘   ATR stop-loss, R:R take-profit, sizing
+                       └──────────┬──────────┘   ATR/liq-cluster stop-loss & take-profit, sizing
                                   ▼
                        ┌─────────────────────┐
                        │ Broker: paper / live│  (live = Binance via ccxt, SL/TP op de exchange)
                        └─────────────────────┘
 ```
 
-### De 5 agents
+### De 6 agents
 
 | # | Agent | Data (Binance / alternative.me) | Logica |
 |---|-------|------|--------|
@@ -34,6 +34,7 @@ score. Een aparte **Trade agent** beslist met eigen regels of er een trade geope
 | 3 | `open_interest` | Open interest historie + prijs | Prijs ↑ + OI ↑ = sterke bull, prijs ↓ + OI ↑ = sterke bear, OI ↓ = zwakke beweging |
 | 4 | `orderflow` | Taker buy/sell volume (CVD) 5m, orderboek-diepte | Netto agressieve kopers/verkopers + bid/ask-onbalans rond de prijs |
 | 5 | `sentiment` | Crypto Fear & Greed index + nieuws (6 RSS-feeds) | F&G contrarian (extreme angst = bullish) + bullish/bearish nieuws-headlines |
+| 6 | `liquidations` | Geschatte liquidation clusters (uit OI 5m + prijs + taker volume) | Magneet: grotere/dichterbije short-liquidaties boven = bullish, long-liquidaties onder = bearish |
 
 ### Nieuws in de Sentiment-agent
 
@@ -57,6 +58,32 @@ In de console zie je onder de sentiment-regel de sterkste bullish en bearish hea
 > De woordenlijst is een eenvoudige, transparante methode en mist soms nuance (sarcasme, bedrijfsnamen
 > zoals "Bullish", nieuws over altcoins). Woorden toevoegen of wegen aanpassen kan in `btcbot/news_scoring.py`.
 
+### Liquidation clusters (agent 6)
+
+Binance publiceert niet waar posities geliquideerd worden, dus de bot **schat** dat zelf
+(`btcbot/liquidation_map.py`), vergelijkbaar met de heatmaps van Coinglass/Hyblock maar met een eigen, eenvoudig model:
+
+1. Stijgt het open interest in een 5m-candle, dan zijn daar nieuwe posities geopend (rond de gemiddelde prijs).
+   Die worden verdeeld over longs/shorts via het aandeel taker-kopers in die candle.
+2. Elke positie wordt verdeeld over hefboom-tiers (10x/25x/50x/100x, instelbaar) met liquidatieprijs
+   `long = entry × (1 − 1/L + mmr)` en `short = entry × (1 + 1/L − mmr)`.
+3. Gaat de prijs later door zo'n niveau heen, dan zijn die posities al geliquideerd en verdwijnen ze.
+4. Daalt het open interest, dan zijn posities gesloten: alles krimpt naar verhouding.
+
+Wat overblijft wordt gegroepeerd per 0,25% prijs. Grote clusters dichtbij werken als **magneet**:
+meer/dichterbij short-liquidaties boven de prijs → bullish, meer long-liquidaties eronder → bearish.
+
+**De Trade agent gebruikt de clusters ook voor SL/TP** (`risk.liquidation_levels`):
+- **Take-profit** net vóór de grootste cluster in de trade-richting (bv. long → short-liquidaties erboven),
+  als de R:R tussen `tp_min_rr` (1,5) en `tp_max_rr` (4) ligt. Anders gewoon 2R op ATR-basis.
+- **Stop-loss**: ligt er een cluster vlak bij je stop (binnen 0,75 ATR), dan wordt die daar vaak "weggejaagd".
+  De stop gaat dan net vóórbij die cluster (max. 3× ATR). De positie wordt kleiner, zodat het risico 1% blijft.
+- Alleen clusters met ≥ 10% van alle geschatte liquidaties tellen mee. In de console zie je waar SL en TP vandaan komen.
+
+> Dit blijft een schatting: de echte hefboomverdeling is onbekend en het model ziet alleen Binance.
+> De agent wijst ook vaak *tegen* de trend in (na een rally liggen veel long-liquidaties eronder).
+> Met `max_opposing: 0` kan hij dus trend-trades tegenhouden; zet die op `1` als je dat te streng vindt.
+
 Elke agent geeft een **score van -100 tot +100**. Is de score ≥ `threshold` → **+1**, ≤ `-threshold` → **-1**, anders **0**.
 Valt de data van een agent weg, dan telt die agent als "niet ok" (signaal 0) en crasht de bot niet.
 
@@ -64,15 +91,15 @@ Valt de data van een agent weg, dan telt die agent als "niet ok" (signaal 0) en 
 
 **Openen LONG** (SHORT is gespiegeld) – *alle* voorwaarden moeten waar zijn:
 1. minimaal `min_agents_ok` agents hebben geldige data (standaard 4)
-2. minimaal `min_votes` agents geven **+1** (standaard 3)
+2. minimaal `min_votes` agents geven **+1** (standaard 3 van de 6)
 3. maximaal `max_opposing` agents geven **-1** (standaard 0)
 4. gewogen totaalscore ≥ `min_weighted_score` (standaard +25)
 5. geen `veto_agents` tegen de richting in (standaard: `trend`)
 6. geen cooldown actief na de vorige trade en dagelijks verlieslimiet niet bereikt
 
 **Risk management**
-- Stop-loss = `stop_atr_mult` × ATR(14, 1h), minimaal `min_stop_pct` van de prijs
-- Take-profit = `take_profit_rr` × risico (standaard 1:2)
+- Stop-loss = `stop_atr_mult` × ATR(14, 1h), minimaal `min_stop_pct` van de prijs (of voorbij een liq-cluster, zie hierboven)
+- Take-profit = `take_profit_rr` × risico (standaard 1:2), of net vóór een liq-cluster
 - Positiegrootte zo dat je bij de stop max. `risk_per_trade_pct` (1%) van je equity verliest, met `max_leverage` als plafond
 - Stop naar break-even bij +`breakeven_at_r` R
 - Na `max_daily_loss_pct` verlies op een dag: geen nieuwe trades meer tot 00:00 UTC
@@ -137,7 +164,9 @@ De tests gebruiken synthetische marktdata, dus er is geen internet nodig.
 
 ```
 btcbot/
-  agents/        trend, derivatives, open_interest, orderflow, sentiment (+ base)
+  agents/        trend, derivatives, open_interest, orderflow, sentiment, liquidations (+ base)
+  liquidation_map.py   schatting van liquidation clusters
+  news_scoring.py      bullish/bearish scoring van nieuws-headlines
   data/          Binance futures client, Fear & Greed client
   trader/        trade_agent (regels), risk (sizing/SL/TP), models
   brokers/       paper (simulatie), binance_live (ccxt)

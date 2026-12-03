@@ -43,6 +43,9 @@ def print_cycle(rec: dict) -> None:
         p = d["plan"]
         print(f"    plan: {p['side']} {p['qty']} BTC @ {p['entry_price']:,.1f} | SL {p['stop_loss']:,.1f} "
               f"| TP {p['take_profit']:,.1f} | {p['leverage']}x | risico {p['risk_usdt']} USDT")
+        n = p.get("notes") or {}
+        if n:
+            print(f"    SL: {n.get('sl_source')} | TP: {n.get('tp_source')} | R:R 1:{n.get('rr')}")
     for t in rec.get("closed_by_sl_tp", []):
         print(f"    gesloten door {t['reason']}: PnL {t['pnl']:+.2f} USDT")
     ex = rec.get("executed") or {}

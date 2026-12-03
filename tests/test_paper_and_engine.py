@@ -53,7 +53,7 @@ def test_engine_full_cycle_opens_and_logs(cfg):
     assert rec["decision"]["action"] == "OPEN_LONG", rec["decision"]
     assert rec["position"]["side"] == "long"
     lines = open(cfg["paths"]["journal_file"]).read().splitlines()
-    assert json.loads(lines[-1])["decision"]["votes_long"] == 5
+    assert json.loads(lines[-1])["decision"]["votes_long"] == 6
 
     # next cycle with bearish agents -> close
     eng.hub = make_hub(trend=-1, fng=85)
