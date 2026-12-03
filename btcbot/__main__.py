@@ -30,6 +30,11 @@ def print_cycle(rec: dict) -> None:
         if not brief:  # trend agent: per timeframe
             brief = ", ".join(f"{tf}={v['score']}" for tf, v in a["details"].items())
         print(f"{a['name']:<15}{a['score']:>+8.1f}  {sig[a['signal']]:<9} {brief}")
+        for key, label in (("top_bullish", "bullish"), ("top_bearish", "bearish"),
+                           ("news_error", "nieuws"), ("fng_error", "F&G")):
+            val = a["details"].get(key)
+            if val:
+                print(f"{'':<34}{label}: {val[0] if isinstance(val, list) else val}")
     d = rec["decision"]
     print(f"--> stemmen long {d['votes_long']} / short {d['votes_short']} | "
           f"gewogen score {d['weighted_score']:+.1f} | agents ok {d['agents_ok']}")

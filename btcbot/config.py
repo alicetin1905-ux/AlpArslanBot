@@ -22,7 +22,11 @@ DEFAULTS: dict[str, Any] = {
                           "lookback": 12, "price_ref_pct": 2.0, "oi_ref_pct": 3.0},
         "orderflow": {"enabled": True, "threshold": 30, "weight": 1.0, "interval": "5m",
                       "lookback": 24, "cvd_ref": 0.12, "book_band_pct": 0.5, "book_ref": 0.30},
-        "sentiment": {"enabled": True, "threshold": 30, "weight": 0.75, "mode": "contrarian"},
+        "sentiment": {"enabled": True, "threshold": 30, "weight": 0.75, "mode": "contrarian",
+                      "fear_greed_weight": 0.5,
+                      "news": {"enabled": True, "weight": 0.5, "lookback_hours": 24,
+                               "half_life_hours": 6, "min_articles": 5, "score_ref": 0.35,
+                               "cache_minutes": 5, "feeds": None}},
     },
     "trade_agent": {
         "min_agents_ok": 4,

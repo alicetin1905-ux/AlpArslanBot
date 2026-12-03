@@ -54,11 +54,27 @@ agents:
     book_band_pct: 0.5           # orderboek binnen +/-0,5% van mid
     book_ref: 0.30
 
-  sentiment:             # 5. Fear & Greed index
+  sentiment:             # 5. Fear & Greed index + crypto nieuws
     enabled: true
     threshold: 30
     weight: 0.75
-    mode: contrarian             # contrarian: extreme angst = bullish
+    mode: contrarian             # Fear & Greed: contrarian = extreme angst is bullish
+    fear_greed_weight: 0.5       # aandeel Fear & Greed in de sentiment-score
+    news:
+      enabled: true
+      weight: 0.5                # aandeel nieuws in de sentiment-score
+      lookback_hours: 24         # alleen nieuws van de laatste 24 uur
+      half_life_hours: 6         # nieuws van 6 uur oud telt half zo zwaar
+      min_articles: 5            # minder relevante artikelen -> nieuws telt niet mee
+      score_ref: 0.35            # gemiddelde headline-score die als 'sterk' geldt
+      cache_minutes: 5           # feeds max. 1x per 5 min ophalen
+      feeds:
+        - https://cointelegraph.com/rss
+        - https://www.coindesk.com/arc/outboundfeeds/rss/
+        - https://decrypt.co/feed
+        - https://bitcoinmagazine.com/feed
+        - https://www.theblock.co/rss.xml
+        - https://cryptoslate.com/feed/
 
 # -------------------------------------------------------------
 #  Trade agent - eigen regels om een trade te openen/sluiten

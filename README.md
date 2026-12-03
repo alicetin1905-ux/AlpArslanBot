@@ -11,7 +11,7 @@ score. Een aparte **Trade agent** beslist met eigen regels of er een trade geope
 ```
             ┌───────────────┐ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐
  data  ───► │ 1. Trend      │ │ 2. Derivatives│ │ 3. Open Int.  │ │ 4. Orderflow  │ │ 5. Sentiment  │
-            │ candles/EMA   │ │ funding + L/S │ │ OI vs prijs   │ │ CVD + orderb. │ │ Fear & Greed  │
+            │ candles/EMA   │ │ funding + L/S │ │ OI vs prijs   │ │ CVD + orderb. │ │ F&G + nieuws  │
             └──────┬────────┘ └──────┬────────┘ └──────┬────────┘ └──────┬────────┘ └──────┬────────┘
                    │ score -100..+100  →  signaal +1 / 0 / -1 (via threshold)              │
                    └──────────────┬────────────────┴─────────────────┴─────────────────────┘
@@ -33,7 +33,29 @@ score. Een aparte **Trade agent** beslist met eigen regels of er een trade geope
 | 2 | `derivatives` | Funding rate, global L/S-ratio, top-trader L/S-ratio | Contrarian: hoge funding / retail massaal long = bearish; smart money longer dan retail = bullish |
 | 3 | `open_interest` | Open interest historie + prijs | Prijs ↑ + OI ↑ = sterke bull, prijs ↓ + OI ↑ = sterke bear, OI ↓ = zwakke beweging |
 | 4 | `orderflow` | Taker buy/sell volume (CVD) 5m, orderboek-diepte | Netto agressieve kopers/verkopers + bid/ask-onbalans rond de prijs |
-| 5 | `sentiment` | Crypto Fear & Greed index | Contrarian: extreme angst = bullish, extreme hebzucht = bearish |
+| 5 | `sentiment` | Crypto Fear & Greed index + nieuws (6 RSS-feeds) | F&G contrarian (extreme angst = bullish) + bullish/bearish nieuws-headlines |
+
+### Nieuws in de Sentiment-agent
+
+De Sentiment-agent combineert twee bronnen (elk 50%, instelbaar met `fear_greed_weight` en `news.weight`):
+
+1. **Fear & Greed index** – contrarian: extreme angst = bullish, extreme hebzucht = bearish.
+2. **Crypto nieuws** – headlines van Cointelegraph, CoinDesk, Decrypt, Bitcoin Magazine, The Block en CryptoSlate
+   (gratis RSS, geen API-key). Bullish nieuws = bullish, bearish nieuws = bearish.
+   - Elke headline krijgt een score -1..+1 via een woordenlijst (`btcbot/news_scoring.py`), bv.
+     *surge, record high, ETF inflows, buys bitcoin, short covering* (bullish) tegenover
+     *crash, plunge, hack, outflows, lawsuit, liquidations* (bearish).
+   - Ontkenningen dempen/draaien de score om ("*no need to panic*", "*despite fears*").
+   - Alleen relevant nieuws telt: Bitcoin-nieuws volledig, algemeen crypto-nieuws half, overig niet.
+   - Dubbele headlines (zelfde nieuws op meerdere sites) tellen één keer.
+   - Recent nieuws weegt zwaarder: na `half_life_hours` (6 u) telt een artikel nog half, ouder dan 24 u telt niet.
+   - Minder dan `min_articles` relevante artikelen → nieuws telt niet mee.
+
+Valt één bron weg (bv. feeds offline), dan gebruikt de agent de andere; de reden staat in de details/log.
+In de console zie je onder de sentiment-regel de sterkste bullish en bearish headline.
+
+> De woordenlijst is een eenvoudige, transparante methode en mist soms nuance (sarcasme, bedrijfsnamen
+> zoals "Bullish", nieuws over altcoins). Woorden toevoegen of wegen aanpassen kan in `btcbot/news_scoring.py`.
 
 Elke agent geeft een **score van -100 tot +100**. Is de score ≥ `threshold` → **+1**, ≤ `-threshold` → **-1**, anders **0**.
 Valt de data van een agent weg, dan telt die agent als "niet ok" (signaal 0) en crasht de bot niet.
