@@ -68,6 +68,9 @@ class MarketContext:
     price: float
     atr: float
     now_ms: int
+    signal_slot: bool = True          # False between candle closes: no signal-based entries/exits
+    entry_block: str | None = None    # e.g. upcoming macro event -> no new entries
+    regime: object | None = None      # btcbot.regime.Regime
 
 
 @dataclass

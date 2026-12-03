@@ -1,7 +1,8 @@
 # AlpArslanBot – Multi-agent BTC Futures bot
 
-Een bot voor Binance USDT-M Futures (BTCUSDT): **6 data-agents** verzamelen elk hun eigen data en geven een
+Een bot voor Binance USDT-M Futures (BTCUSDT): **8 data-agents** verzamelen elk hun eigen data en geven een
 score. Een aparte **Trade agent** beslist met eigen regels of er een trade geopend, beheerd of gesloten wordt.
+Met de **backtest** en de **evaluatietool** meet je welke agents echt iets voorspellen.
 
 > ⚠️ Standaard draait de bot in **paper mode** (nep-geld). Futures met leverage zijn zeer risicovol.
 > Test lang in paper/demo voordat je echt geld gebruikt. Dit is geen financieel advies.
@@ -9,104 +10,98 @@ score. Een aparte **Trade agent** beslist met eigen regels of er een trade geope
 ## Architectuur
 
 ```
-            ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
- data  ───► │ 1. Trend    │ │ 2. Derivat. │ │ 3. Open Int.│ │ 4. Orderflow│ │ 5. Sentiment│ │ 6. Liquid.  │
-            │ candles/EMA │ │ funding+L/S │ │ OI vs prijs │ │ CVD+orderb. │ │ F&G+nieuws  │ │ clusters    │
-            └──────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬──────┘
-                   │      score -100..+100  →  signaal +1 / 0 / -1 (via threshold)               │
-                   └──────────────┬──────────────┴───────────────┴───────────────┴───────────────┘
-                                  ▼                                    (+ cluster-niveaus voor SL/TP)
-                       ┌─────────────────────┐   eigen regels: stemmen, gewogen score,
-                       │     TRADE AGENT     │   veto, cooldown, dagverlies-limiet,
-                       └──────────┬──────────┘   ATR/liq-cluster stop-loss & take-profit, sizing
-                                  ▼
-                       ┌─────────────────────┐
-                       │ Broker: paper / live│  (live = Binance via ccxt, SL/TP op de exchange)
-                       └─────────────────────┘
+ data ──► 8 agents ──► score -100..+100 ──► signaalfilter ──► regime-gewichten ──► TRADE AGENT ──► broker
+          (elk eigen      (genormaliseerd     (smoothing,        (trend / range)       (stemmen,      (paper /
+           bron)           t.o.v. historie)    hysterese,                               groepen,       live)
+                                               bevestiging)                             veto, macro,
+                                                                                        SL/TP, sizing)
 ```
 
-### De 6 agents
+Elke agent geeft een **score van -100 tot +100**. Score ≥ `threshold` → **+1**, ≤ `-threshold` → **-1**, anders **0**.
+Valt de data van een agent weg, dan telt die als "niet ok" (signaal 0) en crasht de bot niet.
 
-| # | Agent | Data (Binance / alternative.me) | Logica |
+### De 8 agents
+
+| # | Agent | Data (gratis, publiek) | Logica |
 |---|-------|------|--------|
-| 1 | `trend` | Candles 15m / 1h / 4h | Prijs vs EMA200, EMA20 vs EMA50, MACD-histogram, helling EMA50 |
-| 2 | `derivatives` | Funding rate, global L/S-ratio, top-trader L/S-ratio | Contrarian: hoge funding / retail massaal long = bearish; smart money longer dan retail = bullish |
-| 3 | `open_interest` | Open interest historie + prijs | Prijs ↑ + OI ↑ = sterke bull, prijs ↓ + OI ↑ = sterke bear, OI ↓ = zwakke beweging |
-| 4 | `orderflow` | Taker buy/sell volume (CVD) 5m, orderboek-diepte | Netto agressieve kopers/verkopers + bid/ask-onbalans rond de prijs |
-| 5 | `sentiment` | Crypto Fear & Greed index + nieuws (6 RSS-feeds) | F&G contrarian (extreme angst = bullish) + bullish/bearish nieuws-headlines |
-| 6 | `liquidations` | Geschatte liquidation clusters (uit OI 5m + prijs + taker volume) | Magneet: grotere/dichterbije short-liquidaties boven = bullish, long-liquidaties onder = bearish |
+| 1 | `trend` | Binance candles 15m/1h/4h | Afstand tot EMA50/EMA200 **in ATR**, EMA20 vs EMA50, MACD, EMA-helling; gedempt bij lage **ADX** (geen trend) |
+| 2 | `derivatives` | Funding Binance + OKX + Bybit, premium index, L/S-ratio's | Contrarian: funding/premium **t.o.v. eigen historie** (z-score) hoog = bearish; retail long / smart money short = bearish |
+| 3 | `open_interest` | OI Binance + OKX + Bybit, prijs | Prijs ↑ + OI ↑ = sterk, OI ↓ = zwak; **flush-detectie**: OI stort in na een dump = capitulatie (bullish) |
+| 4 | `orderflow` | Perp- én spot-CVD (taker volume), orderboek | Spot-gedreven koopdruk weegt mee; **CVD-divergentie** (hogere high zonder kopers = bearish); orderboek laag gewicht en gemiddeld (spoofing) |
+| 5 | `sentiment` | Fear & Greed + nieuws (6 RSS-feeds, optioneel Claude) | F&G alleen bij **extremen** (<25 / >75), contrarian; bullish/bearish nieuws |
+| 6 | `liquidations` | Geschatte clusters (OI + prijs) + **echte liquidaties** (OKX) | Magneet-effect van clusters; liquidatie-cascade = uitputting |
+| 7 | `coinbase_premium` | Coinbase BTC-USD vs Binance BTC-USDT | Coinbase duurder dan normaal = Amerikaanse (institutionele) vraag = bullish |
+| 8 | `options` | Deribit opties | 25-delta skew (puts duur = angst), put/call-volume, DVOL-stijging = bearish |
+
+**Normalisatie**: richtingsmaten (prijs-, OI- en flowveranderingen) worden gedeeld door hun typische grootte
+(volatiliteit), niveaus die terugkeren naar het gemiddelde (funding, premium) worden als z-score gemeten.
+Zo betekent een threshold van 30 in rustige en wilde markten ongeveer hetzelfde.
+
+### Signaalfilter (`signal_filter`)
+
+Tegen heen-en-weer springen rond de threshold:
+- **Smoothing**: EMA over de scores (`smoothing_alpha: 0.4`).
+- **Hysterese**: een +1 blijft staan tot de score onder 60% van de threshold zakt (`exit_ratio`).
+- **Bevestiging**: een nieuw signaal moet `confirm_cycles` (2) beslismomenten aanhouden.
+
+De bot **beslist op gesloten candles** (`decide_on_candle_close: 15m`): agents draaien elke minuut voor
+het overzicht, maar de Trade agent opent/sluit alleen direct na een 15m-close. Daardoor gedraagt live
+zich hetzelfde als de backtest. Alle agents gebruiken alleen gesloten candles.
+
+### Marktregime (`regime`)
+
+Op basis van ADX (1h): **trend** (ADX ≥ 25 met richting), **range** (ADX ≤ 20) of neutraal.
+- In een trend wegen trend-agents zwaarder en contrarian agents lichter; in een range andersom (`regime.weights`).
+- Bij een trade **mét** de trend tellen tegenstemmen van `ignore_opposing_in_trend` (sentiment, derivatives) niet mee.
+  Tegen de trend in blijven ze gewoon tellen.
 
 ### Nieuws in de Sentiment-agent
 
-De Sentiment-agent combineert twee bronnen (elk 50%, instelbaar met `fear_greed_weight` en `news.weight`):
-
-1. **Fear & Greed index** – contrarian: extreme angst = bullish, extreme hebzucht = bearish.
-2. **Crypto nieuws** – headlines van Cointelegraph, CoinDesk, Decrypt, Bitcoin Magazine, The Block en CryptoSlate
-   (gratis RSS, geen API-key). Bullish nieuws = bullish, bearish nieuws = bearish.
-   - Elke headline krijgt een score -1..+1 via een woordenlijst (`btcbot/news_scoring.py`), bv.
-     *surge, record high, ETF inflows, buys bitcoin, short covering* (bullish) tegenover
-     *crash, plunge, hack, outflows, lawsuit, liquidations* (bearish).
-   - Ontkenningen dempen/draaien de score om ("*no need to panic*", "*despite fears*").
-   - Alleen relevant nieuws telt: Bitcoin-nieuws volledig, algemeen crypto-nieuws half, overig niet.
-   - Dubbele headlines (zelfde nieuws op meerdere sites) tellen één keer.
-   - Recent nieuws weegt zwaarder: na `half_life_hours` (6 u) telt een artikel nog half, ouder dan 24 u telt niet.
-   - Minder dan `min_articles` relevante artikelen → nieuws telt niet mee.
-
-Valt één bron weg (bv. feeds offline), dan gebruikt de agent de andere; de reden staat in de details/log.
-In de console zie je onder de sentiment-regel de sterkste bullish en bearish headline.
-
-> De woordenlijst is een eenvoudige, transparante methode en mist soms nuance (sarcasme, bedrijfsnamen
-> zoals "Bullish", nieuws over altcoins). Woorden toevoegen of wegen aanpassen kan in `btcbot/news_scoring.py`.
+Headlines van Cointelegraph, CoinDesk, Decrypt, Bitcoin Magazine, The Block en CryptoSlate (gratis RSS).
+- **Met Claude** (optioneel, `news.llm`): elke headline wordt beoordeeld op betekenis (ontkenningen,
+  sarcasme, bedrijfsnamen als "Bullish", altcoin-nieuws). Resultaten worden per headline gecachet, dus elke
+  headline kost maar één keer. Staat standaard op `auto`: aan als er Anthropic-credentials zijn
+  (`ant auth login` of `ANTHROPIC_API_KEY` in `.env`). Goedkoper model: zet `model: claude-haiku-5-5`.
+- **Zonder Claude** (of als een call mislukt): woordenlijst in `btcbot/news_scoring.py` met ontkenningen,
+  relevantie (BTC 1×, crypto ½×), dedupe en tijdsverval (`half_life_hours: 6`).
 
 ### Liquidation clusters (agent 6)
 
-Binance publiceert niet waar posities geliquideerd worden, dus de bot **schat** dat zelf
-(`btcbot/liquidation_map.py`), vergelijkbaar met de heatmaps van Coinglass/Hyblock maar met een eigen, eenvoudig model:
+Binance publiceert niet waar posities geliquideerd worden, dus de bot **schat** dat (`btcbot/liquidation_map.py`):
+OI-stijgingen per 5m-candle = nieuwe posities, verdeeld over long/short (taker-aandeel) en hefboom-tiers
+(10x/25x/50x/100x). Gaat de prijs door een niveau, dan is dat geliquideerd en verdwijnt het; daalt OI, dan krimpt alles.
+Daarnaast tellen **echte liquidaties van OKX** van het afgelopen uur mee (`realized_weight`): een grote
+long-liquidatiecascade wijst vaak op een bodem (bullish), een short-squeeze-cascade op een top.
 
-1. Stijgt het open interest in een 5m-candle, dan zijn daar nieuwe posities geopend (rond de gemiddelde prijs).
-   Die worden verdeeld over longs/shorts via het aandeel taker-kopers in die candle.
-2. Elke positie wordt verdeeld over hefboom-tiers (10x/25x/50x/100x, instelbaar) met liquidatieprijs
-   `long = entry × (1 − 1/L + mmr)` en `short = entry × (1 + 1/L − mmr)`.
-3. Gaat de prijs later door zo'n niveau heen, dan zijn die posities al geliquideerd en verdwijnen ze.
-4. Daalt het open interest, dan zijn posities gesloten: alles krimpt naar verhouding.
+**De Trade agent gebruikt de clusters voor SL/TP** (`risk.liquidation_levels`):
+- **Take-profit** net vóór de grootste cluster in de trade-richting (als R:R tussen 1,5 en 4 ligt), anders 2R.
+- **Stop-loss** net vóórbij een cluster die vlak bij je stop ligt (max. 3× ATR); positie wordt kleiner zodat het risico 1% blijft.
 
-Wat overblijft wordt gegroepeerd per 0,25% prijs. Grote clusters dichtbij werken als **magneet**:
-meer/dichterbij short-liquidaties boven de prijs → bullish, meer long-liquidaties eronder → bearish.
+### Macro-kalender (`macro`)
 
-**De Trade agent gebruikt de clusters ook voor SL/TP** (`risk.liquidation_levels`):
-- **Take-profit** net vóór de grootste cluster in de trade-richting (bv. long → short-liquidaties erboven),
-  als de R:R tussen `tp_min_rr` (1,5) en `tp_max_rr` (4) ligt. Anders gewoon 2R op ATR-basis.
-- **Stop-loss**: ligt er een cluster vlak bij je stop (binnen 0,75 ATR), dan wordt die daar vaak "weggejaagd".
-  De stop gaat dan net vóórbij die cluster (max. 3× ATR). De positie wordt kleiner, zodat het risico 1% blijft.
-- Alleen clusters met ≥ 10% van alle geschatte liquidaties tellen mee. In de console zie je waar SL en TP vandaan komen.
-
-> Dit blijft een schatting: de echte hefboomverdeling is onbekend en het model ziet alleen Binance.
-> De agent wijst ook vaak *tegen* de trend in (na een rally liggen veel long-liquidaties eronder).
-> Met `max_opposing: 0` kan hij dus trend-trades tegenhouden; zet die op `1` als je dat te streng vindt.
-
-Elke agent geeft een **score van -100 tot +100**. Is de score ≥ `threshold` → **+1**, ≤ `-threshold` → **-1**, anders **0**.
-Valt de data van een agent weg, dan telt die agent als "niet ok" (signaal 0) en crasht de bot niet.
+Geen nieuwe trades van 30 min vóór tot 30 min na high-impact US-data (FOMC, CPI, NFP, ...), via de gratis
+ForexFactory-weekkalender (gecachet). Eigen events toevoegen kan onder `macro.events`. Open posities worden niet gesloten.
 
 ### Regels van de Trade agent (alles instelbaar in `config.yaml`)
 
 **Openen LONG** (SHORT is gespiegeld) – *alle* voorwaarden moeten waar zijn:
-1. minimaal `min_agents_ok` agents hebben geldige data (standaard 4)
-2. minimaal `min_votes` agents geven **+1** (standaard 3 van de 6)
-3. maximaal `max_opposing` agents geven **-1** (standaard 0)
+1. minimaal `min_agents_ok` agents hebben geldige data (standaard 5)
+2. minimaal `min_votes` agents geven **+1** (standaard 3)
+3. maximaal `max_opposing` agents geven **-1** (standaard 1; contrarian agents in een trend uitgezonderd)
 4. gewogen totaalscore ≥ `min_weighted_score` (standaard +25)
-5. geen `veto_agents` tegen de richting in (standaard: `trend`)
-6. geen cooldown actief na de vorige trade en dagelijks verlieslimiet niet bereikt
+5. minimaal `min_groups_agree` (2) **groepen** zijn netto bullish. Agents die hetzelfde meten tellen samen als één groep:
+   `momentum` (trend, OI, orderflow, coinbase), `positioning` (derivatives, liquidations, options), `sentiment`.
+   Zo kunnen drie momentum-agents samen niet in hun eentje een trade openen.
+6. geen `veto_agents` tegen de richting in (standaard: `trend`)
+7. geen macro-event, geen cooldown, dagelijks verlieslimiet niet bereikt, en het is een beslismoment (candle close)
 
 **Risk management**
-- Stop-loss = `stop_atr_mult` × ATR(14, 1h), minimaal `min_stop_pct` van de prijs (of voorbij een liq-cluster, zie hierboven)
-- Take-profit = `take_profit_rr` × risico (standaard 1:2), of net vóór een liq-cluster
-- Positiegrootte zo dat je bij de stop max. `risk_per_trade_pct` (1%) van je equity verliest, met `max_leverage` als plafond
-- Stop naar break-even bij +`breakeven_at_r` R
-- Na `max_daily_loss_pct` verlies op een dag: geen nieuwe trades meer tot 00:00 UTC
+- Stop-loss = `stop_atr_mult` × ATR(14, 1h), minimaal `min_stop_pct` van de prijs (of voorbij een liq-cluster)
+- Take-profit = `take_profit_rr` × risico (1:2), of net vóór een liq-cluster
+- Positiegrootte zo dat je bij de stop max. `risk_per_trade_pct` (1%) verliest, met `max_leverage` als plafond
+- Stop naar break-even bij +1R; na `max_daily_loss_pct` verlies op een dag geen nieuwe trades meer
 
-**Sluiten**
-- SL of TP geraakt, of
-- `exit_on_opposite_votes` agents wijzen tegen de positie in, of de gewogen score is `exit_weighted_score` tegen je.
+**Sluiten**: SL of TP geraakt, of `exit_on_opposite_votes` agents tegen de positie, of de gewogen score `exit_weighted_score` tegen je.
 
 ## Installatie
 
@@ -115,31 +110,51 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+Voor AI-nieuws (optioneel): `ant auth login`, of zet `ANTHROPIC_API_KEY=...` in `.env`.
+
 ## Gebruik
 
 ```bash
-python -m btcbot once     # 1 analyse-ronde: toont alle agent-scores + beslissing, plaatst GEEN orders
-python -m btcbot run      # bot draait elke loop_interval_seconds (paper of live volgens config)
-python -m btcbot status   # equity, open positie, laatste trades
+python -m btcbot once                 # 1 analyse-ronde: alle agent-scores + beslissing, GEEN orders
+python -m btcbot run                  # bot draait elke loop_interval_seconds (paper of live volgens config)
+python -m btcbot status               # equity, open positie, laatste trades
+python -m btcbot backtest --days 21   # replay van de afgelopen 21 dagen + evaluatie
+python -m btcbot evaluate             # agents toetsen op logs/decisions.jsonl (live/paper)
 ```
 
-Voorbeeld-uitvoer:
+Elke ronde wordt volledig gelogd in `logs/decisions.jsonl` (alle scores, details, regime en beslissingen).
+De paper-state staat in `state/state.json`.
 
-```
-=== 2026-12-03 00:00 UTC | BTC 90,000.0 | ATR 499.5 | equity 999.41 USDT ===
-agent             score  signaal   details
-trend             +68.3  +1 LONG   15m=68.3, 1h=68.3, 4h=68.3
-derivatives       +67.2  +1 LONG   funding_rate=-0.0002, avg_funding=-0.0002, global_ls_ratio=0.7, ...
-open_interest    +100.0  +1 LONG   oi_change_pct=5.0, price_change_pct=2.26, conviction=1.0, regime=nieuwe longs
-orderflow        +100.0  +1 LONG   delta_ratio=0.2, recent_delta_ratio=0.2, book_imbalance=0.3, ...
-sentiment         +87.5  +1 LONG   fear_greed=15, week_avg=50.0, mode=contrarian
---> stemmen long 5 / short 0 | gewogen score +82.9 | agents ok 5
---> TRADE AGENT: OPEN_LONG - LONG: 5 agents eens, gewogen score +82.9
-    plan: long 0.013 BTC @ 90,000.0 | SL 89,250.7 | TP 91,498.5 | 2x | risico 9.74 USDT
-```
+### Backtest
 
-Elke ronde wordt volledig gelogd in `logs/decisions.jsonl` (alle scores, details en beslissingen) –
-handig om achteraf te analyseren welke agents goed voorspellen. De paper-state staat in `state/state.json`.
+`python -m btcbot backtest --days 21 --step 15m` downloadt de Binance-historie (plus opwarmperiode) en speelt
+die af door precies dezelfde agents, signaalfilter, Trade agent en paper-broker. Op elk moment ziet de bot
+alleen wat toen bekend was (gesloten candles, eerdere funding/OI): **geen look-ahead**. SL/TP-hits worden op
+5m-candles gecontroleerd. Je krijgt rendement vs buy & hold, aantal trades, winrate, profit factor,
+max drawdown, Sharpe en exit-redenen; daarna volgt automatisch de evaluatie. Resultaten in `backtests/latest/`.
+
+Beperkingen:
+- **Max ~29 dagen**: Binance bewaart open interest en long/short-ratio's maar 30 dagen.
+- Niet in de backtest (geen gratis historie): orderboek, nieuws, Deribit-opties, OKX/Bybit, echte liquidaties, macro-kalender.
+  Fear & Greed en Coinbase-premium zitten er wel in.
+- 21 dagen is kort: gebruik het om grove fouten te vinden, niet om parameters fijn af te stellen (overfitting).
+
+### Evaluatie
+
+`python -m btcbot evaluate [--journal FILE] [--horizons 1h,4h,12h] [--main 4h]` meet per agent:
+
+| Kolom | Betekenis |
+|---|---|
+| IC | Spearman-correlatie tussen score en het rendement daarna. > 0 = hogere score → beter rendement |
+| t | Significantie van de IC (gecorrigeerd voor overlappende horizons). \|t\| < 1 = toeval, t > 2 = bruikbaar |
+| hit | Hoe vaak een +1/-1 signaal de goede kant op wees |
+| edge% | Gemiddeld rendement in de richting van het signaal |
+| beste thr | Threshold die achteraf de beste edge gaf |
+
+Plus: welke agents **overlappen** (scores bewegen samen > 0,7 → horen in dezelfde groep of één kan weg),
+de IC van de gewogen totaalscore, **voorgestelde gewichten** (naar verhouding van de IC) en een config-voorstel.
+Niets wordt automatisch aangepast. Tip: laat de bot een paar weken in paper draaien en evalueer dan het journal;
+dat bevat ook nieuws, opties en orderboek, die de backtest mist.
 
 ### Live trading (op eigen risico)
 
@@ -158,24 +173,32 @@ Gebruik **one-way mode** (geen hedge mode) op Binance.
 python -m pytest -q
 ```
 
-De tests gebruiken synthetische marktdata, dus er is geen internet nodig.
+De tests gebruiken synthetische data en nagebootste API-antwoorden, dus er is geen internet nodig.
 
 ## Projectstructuur
 
 ```
 btcbot/
-  agents/        trend, derivatives, open_interest, orderflow, sentiment, liquidations (+ base)
-  liquidation_map.py   schatting van liquidation clusters
-  news_scoring.py      bullish/bearish scoring van nieuws-headlines
-  data/          Binance futures client, Fear & Greed client
-  trader/        trade_agent (regels), risk (sizing/SL/TP), models
-  brokers/       paper (simulatie), binance_live (ccxt)
-  engine.py      orchestratie van 1 ronde + loop
-  __main__.py    CLI
-config.yaml      alle drempels, gewichten en regels
+  agents/            trend, derivatives, open_interest, orderflow, sentiment, liquidations,
+                     coinbase_premium, options (+ base)
+  data/              Binance futures, OKX/Bybit/Binance spot/Coinbase/Deribit, Fear & Greed, nieuws, hub
+  signals.py         signaalfilter (smoothing, hysterese, bevestiging)
+  regime.py          trend/range-detectie en gewichten
+  macro.py           macro-kalender (FOMC/CPI/NFP)
+  llm_news.py        optionele nieuwsbeoordeling met Claude
+  news_scoring.py    woordenlijst-scoring van headlines
+  liquidation_map.py schatting van liquidation clusters
+  trader/            trade_agent (regels), risk (sizing/SL/TP), models
+  brokers/           paper (simulatie), binance_live (ccxt)
+  backtest.py        historische replay zonder look-ahead
+  evaluate.py        IC / hit rate / overlap / gewichtsvoorstel
+  engine.py          orchestratie van 1 ronde + loop
+  __main__.py        CLI
+config.yaml          alle drempels, gewichten en regels
 ```
 
 ## Een eigen agent toevoegen
 
 Maak een klasse die `Agent` uitbreidt, implementeer `analyze()` → `(score, details)`, voeg hem toe aan
-`AGENT_CLASSES` in `btcbot/agents/__init__.py` en zet een blok onder `agents:` in `config.yaml`.
+`AGENT_CLASSES` in `btcbot/agents/__init__.py`, zet een blok onder `agents:` in `config.yaml` en
+(optioneel) voeg hem toe aan een groep onder `trade_agent.groups`.

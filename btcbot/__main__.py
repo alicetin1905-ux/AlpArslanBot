@@ -2,11 +2,14 @@
     python -m btcbot once     # 1 analyse-ronde, geen orders
     python -m btcbot run      # bot laten draaien (paper of live volgens config)
     python -m btcbot status   # equity, open positie en trade-historie
+    python -m btcbot backtest --days 21          # replay van Binance-historie + evaluatie
+    python -m btcbot evaluate [--journal FILE]   # agents toetsen aan wat de prijs daarna deed
 """
 from __future__ import annotations
 
 import argparse
 import logging
+from pathlib import Path
 from datetime import datetime, timezone
 
 from .config import load_config, load_dotenv
@@ -83,11 +86,55 @@ def cmd_status(cfg: dict) -> None:
               f"{t['exit_price']:>10,.1f}  {t['pnl']:+8.2f}  {t['reason']}")
 
 
+def cmd_backtest(cfg: dict, args) -> None:
+    from .backtest import run_backtest
+    from .evaluate import format_report, run_evaluation
+    bt = cfg.get("backtest", {})
+    days = args.days or float(bt.get("days", 21))
+    step = args.step or bt.get("step", "15m")
+    try:
+        rep = run_backtest(cfg, days=days, step=step, out_dir=args.out or "backtests/latest")
+    except RuntimeError as exc:
+        raise SystemExit(f"Backtest mislukt: {exc}") from None
+    print(f"\n=== Backtest {days:g} dagen (stap {step}) ===")
+    for key, label in (("return_pct", "rendement %"), ("buy_and_hold_pct", "buy & hold %"),
+                       ("trades", "trades"), ("winrate_pct", "winrate %"), ("profit_factor", "profit factor"),
+                       ("avg_win", "gem. winst"), ("avg_loss", "gem. verlies"),
+                       ("max_drawdown_pct", "max drawdown %"), ("sharpe", "sharpe"), ("fees", "fees"),
+                       ("exit_reasons", "exits")):
+        print(f"  {label:<16} {rep[key]}")
+    print(f"  niet in backtest: {', '.join(rep['not_in_backtest'])}")
+    print(f"  journal: {rep['journal']}")
+    if not args.no_eval:
+        ev = run_evaluation(rep["journal"], out=Path(rep["out_dir"]) / "evaluation.json")
+        print("\n" + format_report(ev))
+        print("\nVoorstel config (NIET automatisch toegepast):\n" + ev["suggested_config"])
+
+
+def cmd_evaluate(cfg: dict, args) -> None:
+    from .evaluate import format_report, run_evaluation
+    journal = args.journal or cfg["paths"]["journal_file"]
+    if not Path(journal).exists():
+        raise SystemExit(f"Journal {journal} niet gevonden - laat de bot eerst draaien of doe een backtest.")
+    ev = run_evaluation(journal, out=args.out, sample=args.sample,
+                        horizons=tuple(args.horizons.split(",")), main=args.main)
+    print(format_report(ev))
+    print("\nVoorstel config (NIET automatisch toegepast):\n" + ev["suggested_config"])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="btcbot", description="Multi-agent BTC futures bot")
-    parser.add_argument("command", choices=["once", "run", "status"])
+    parser.add_argument("command", choices=["once", "run", "status", "backtest", "evaluate"])
     parser.add_argument("-c", "--config", default="config.yaml")
     parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("--days", type=float, help="backtest: aantal dagen (max ~29, Binance OI-limiet)")
+    parser.add_argument("--step", help="backtest: beslisinterval, bv. 15m")
+    parser.add_argument("--out", help="backtest: map / evaluate: JSON-bestand voor het rapport")
+    parser.add_argument("--no-eval", action="store_true", help="backtest: geen evaluatie na afloop")
+    parser.add_argument("--journal", help="evaluate: journal-bestand (standaard paths.journal_file)")
+    parser.add_argument("--sample", default="15m", help="evaluate: 1 meetpunt per interval")
+    parser.add_argument("--horizons", default="1h,4h,12h", help="evaluate: forward-horizons")
+    parser.add_argument("--main", default="4h", help="evaluate: horizon voor gewichtsvoorstel")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -97,6 +144,12 @@ def main() -> None:
 
     if args.command == "status":
         cmd_status(cfg)
+        return
+    if args.command == "backtest":
+        cmd_backtest(cfg, args)
+        return
+    if args.command == "evaluate":
+        cmd_evaluate(cfg, args)
         return
 
     from .engine import Engine

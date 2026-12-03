@@ -8,8 +8,6 @@ is used alone; the agent only fails when both are unavailable.
 """
 from __future__ import annotations
 
-import time
-
 from ..indicators import clamp
 from ..news_scoring import score_news
 from .base import Agent
@@ -26,6 +24,15 @@ class SentimentAgent(Agent):
         mode = self.params.get("mode", "contrarian")
         if mode == "momentum":
             score = 100 * clamp((now - week_avg) / 20)      # rising sentiment = bullish
+        elif self.params.get("fng_extremes_only", True):
+            # F&G changes once a day: use it as a filter that only speaks at extremes
+            fear, greed = float(self.params.get("extreme_fear", 25)), float(self.params.get("extreme_greed", 75))
+            if now <= fear:
+                score = 100 * clamp((fear - now) / fear * 0.6 + 0.4)       # 25 -> +40, 0 -> +100
+            elif now >= greed:
+                score = -100 * clamp((now - greed) / (100 - greed) * 0.6 + 0.4)
+            else:
+                score = 0.0
         else:
             score = 100 * clamp((50 - now) / 40)            # extreme fear = +100
         return score, {"fear_greed": now, "fng_week_avg": round(week_avg, 1), "fng_mode": mode}
@@ -33,7 +40,7 @@ class SentimentAgent(Agent):
     def _news(self) -> tuple[float, dict]:
         p = self.params.get("news", {})
         items = self.hub.news.headlines()
-        avg, scored = score_news(items, int(time.time() * 1000),
+        avg, scored = score_news(items, self.now_ms(), classifier=self.hub.news_classifier,
                                  lookback_hours=float(p.get("lookback_hours", 24)),
                                  half_life_hours=float(p.get("half_life_hours", 6)))
         min_articles = int(p.get("min_articles", 5))
@@ -47,6 +54,7 @@ class SentimentAgent(Agent):
             "news_articles": len(scored),
             "news_bullish": sum(1 for n in scored if n.score >= 0.3),
             "news_bearish": sum(1 for n in scored if n.score <= -0.3),
+            "news_method": "ai" if any(n.method == "ai" for n in scored) else "woordenlijst",
             "top_bearish": [fmt(n) for n in top[:3] if n.score < 0],
             "top_bullish": [fmt(n) for n in reversed(top[-3:]) if n.score > 0],
         }

@@ -26,6 +26,8 @@ class AgentResult:
     ok: bool = True        # False when data could not be collected
     details: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
+    threshold: float = 30.0
+    raw_score: float | None = None   # score before smoothing (SignalFilter)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -54,12 +56,23 @@ class Agent(ABC):
     def analyze(self) -> tuple[float, dict]:
         """Return (score in -100..100, details)."""
 
+    def now_ms(self) -> int:
+        return self.hub.now_ms()
+
+    def klines(self, interval: str, limit: int, closed: bool = True):
+        """Futures candles; by default only CLOSED candles (the running candle is noise)."""
+        df = self.hub.market.klines(self.symbol, interval, limit=limit + (1 if closed else 0))
+        if closed:
+            df = df[df["close_time"] < self.now_ms()]
+        return df.tail(limit).reset_index(drop=True)
+
     def run(self) -> AgentResult:
         try:
             score, details = self.analyze()
             score = round(max(-100.0, min(100.0, float(score))), 2)
             return AgentResult(self.name, score, score_to_signal(score, self.threshold),
-                               self.weight, True, details)
+                               self.weight, True, details, threshold=self.threshold, raw_score=score)
         except Exception as exc:  # data errors must never crash the bot
             log.warning("Agent %s failed: %s", self.name, exc)
-            return AgentResult(self.name, 0.0, 0, self.weight, False, {}, f"{type(exc).__name__}: {exc}")
+            return AgentResult(self.name, 0.0, 0, self.weight, False, {}, f"{type(exc).__name__}: {exc}",
+                               threshold=self.threshold)

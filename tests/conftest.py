@@ -93,7 +93,10 @@ def make_hub(trend=1, fng=20) -> DataHub:
 
 @pytest.fixture
 def cfg(tmp_path):
+    # coinbase_premium / options need their own sources: they have dedicated tests
     return deep_merge(DEFAULTS, {
         "paths": {"state_file": str(tmp_path / "state.json"),
                   "journal_file": str(tmp_path / "journal.jsonl")},
+        "decide_on_candle_close": None,
+        "agents": {"coinbase_premium": {"enabled": False}, "options": {"enabled": False}},
     })

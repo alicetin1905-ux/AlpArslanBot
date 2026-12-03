@@ -87,14 +87,16 @@ class PaperBroker(Broker):
             return []
         pos = self.position
         if candles_1m is not None and len(candles_1m):
-            fresh = candles_1m[candles_1m["open_time"] >= pos.last_checked - 60_000]
+            times = candles_1m["open_time"]
+            step = int(times.diff().median()) if len(candles_1m) > 1 else 60_000   # candle length
+            fresh = candles_1m[times >= pos.last_checked - step]
             for row in fresh.itertuples():
-                if row.open_time + 60_000 <= pos.opened_at:
+                if row.open_time + step <= pos.opened_at:
                     continue  # candle closed before we entered
                 hit = self._hit(row.high, row.low)
                 if hit:
                     price, reason = hit
-                    return [self._close_at(price, int(row.open_time) + 60_000, reason)]
+                    return [self._close_at(price, int(row.open_time) + step, reason)]
             pos.last_checked = int(fresh["open_time"].max()) if len(fresh) else ctx.now_ms
         hit = self._hit(ctx.price, ctx.price)
         if hit:

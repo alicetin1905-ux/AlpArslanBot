@@ -99,6 +99,7 @@ class ScoredNews:
     relevance: float
     weight: float
     hits: list[str]
+    method: str = "lexicon"     # "ai" when scored by the LLM classifier
 
 
 def _norm_title(title: str) -> str:
@@ -106,22 +107,44 @@ def _norm_title(title: str) -> str:
 
 
 def score_news(items: list[NewsItem], now_ms: int, lookback_hours: float = 24,
-               half_life_hours: float = 6) -> tuple[float, list[ScoredNews]]:
-    """Time-decayed, relevance-weighted average headline score (-1..+1)."""
+               half_life_hours: float = 6, classifier=None,
+               min_ai_relevance: float = 0.2) -> tuple[float, list[ScoredNews]]:
+    """Time-decayed, relevance-weighted average headline score (-1..+1).
+
+    With a `classifier` (see llm_news.py) headlines are scored by the LLM where
+    possible; anything it could not score falls back to the word list.
+    """
     seen: set[str] = set()
-    scored: list[ScoredNews] = []
+    fresh: list[tuple[NewsItem, float]] = []
     for it in items:
         age_h = (now_ms - it.published_ms) / 3_600_000
         key = _norm_title(it.title)
         if age_h > lookback_hours or age_h < -1 or key in seen:
             continue
         seen.add(key)
+        fresh.append((it, age_h))
+
+    ai: dict[str, tuple[float, float]] = {}
+    if classifier is not None and fresh:
+        try:
+            ai = classifier.classify([(it.title, it.summary) for it, _ in fresh])
+        except Exception:   # never let the optional classifier break scoring
+            ai = {}
+
+    scored: list[ScoredNews] = []
+    for it, age_h in fresh:
+        decay = 0.5 ** (max(age_h, 0) / half_life_hours)
+        if it.title in ai:
+            s, rel = ai[it.title]
+            if rel < min_ai_relevance:
+                continue
+            scored.append(ScoredNews(it, s, rel, rel * decay, [], "ai"))
+            continue
         rel = relevance(f"{it.title} {it.summary}")
         if rel == 0:
             continue
         s, hits = score_text(it.title, it.summary)
-        weight = rel * 0.5 ** (max(age_h, 0) / half_life_hours)
-        scored.append(ScoredNews(it, s, rel, weight, hits))
+        scored.append(ScoredNews(it, s, rel, rel * decay, hits))
     total_w = sum(n.weight for n in scored)
     avg = sum(n.score * n.weight for n in scored) / total_w if total_w else 0.0
     return avg, scored
