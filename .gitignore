@@ -6,3 +6,6 @@ venv/
 state/
 logs/
 .pytest_cache/
+backtests/
+data/
+.publish/

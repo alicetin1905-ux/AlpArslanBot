@@ -66,6 +66,16 @@ class BinanceFuturesData:
             "next_funding_time": int(d["nextFundingTime"]),
         }
 
+    def premium_klines(self, symbol: str, interval: str = "1h", limit: int = 168) -> pd.DataFrame:
+        """Premium index (perp vs spot index) candles: close = premium as a fraction."""
+        raw = self._get("/fapi/v1/premiumIndexKlines", {"symbol": symbol, "interval": interval, "limit": limit})
+        df = pd.DataFrame(raw, columns=KLINE_COLUMNS)
+        for col in ("open", "high", "low", "close"):
+            df[col] = df[col].astype(float)
+        df["open_time"] = df["open_time"].astype("int64")
+        df["close_time"] = df["close_time"].astype("int64")
+        return df[["open_time", "open", "high", "low", "close", "close_time"]]
+
     def funding_history(self, symbol: str, limit: int = 10) -> list[float]:
         raw = self._get("/fapi/v1/fundingRate", {"symbol": symbol, "limit": limit})
         return [float(r["fundingRate"]) for r in raw]

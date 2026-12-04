@@ -28,7 +28,7 @@ def run_all(trend, fng, cfg):
 
 def test_bull_market_all_agents_bullish(cfg):
     res = run_all(trend=1, fng=15, cfg=cfg)
-    assert set(res) == {"trend", "derivatives", "open_interest", "orderflow", "sentiment"}
+    assert set(res) == {"trend", "derivatives", "open_interest", "orderflow", "sentiment", "liquidations"}
     for r in res.values():
         assert r.ok, r.error
         assert -100 <= r.score <= 100
@@ -56,4 +56,4 @@ def test_failing_agent_returns_not_ok():
 def test_disabled_agent_skipped(cfg):
     cfg["agents"]["sentiment"]["enabled"] = False
     names = [a.name for a in build_agents(make_hub(), cfg)]
-    assert "sentiment" not in names and len(names) == 4
+    assert "sentiment" not in names and len(names) == 5

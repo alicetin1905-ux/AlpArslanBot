@@ -91,9 +91,23 @@ def make_hub(trend=1, fng=20) -> DataHub:
     return DataHub(market=FakeMarket(trend), sentiment=FakeSentiment(fng))
 
 
+# "classic" behaviour: market entry, fixed SL/TP, flat sizing. Tests of the base rules use this;
+# the newer exit/entry/sizing features have their own tests (test_execution.py).
+CLASSIC = {
+    "trade_agent": {"entry": {"mode": "market"}},
+    "risk": {"partial_tp": {"enabled": False}, "trailing_stop": {"enabled": False},
+             "time_stop": {"enabled": False},
+             "sizing": {"conviction": {"enabled": False}, "loss_streak": {"after": 0}}},
+}
+CLASSIC_CFG = deep_merge(DEFAULTS, CLASSIC)
+
+
 @pytest.fixture
 def cfg(tmp_path):
-    return deep_merge(DEFAULTS, {
+    # coinbase_premium / options need their own sources: they have dedicated tests
+    return deep_merge(CLASSIC_CFG, {
         "paths": {"state_file": str(tmp_path / "state.json"),
                   "journal_file": str(tmp_path / "journal.jsonl")},
+        "decide_on_candle_close": None,
+        "agents": {"coinbase_premium": {"enabled": False}, "options": {"enabled": False}},
     })

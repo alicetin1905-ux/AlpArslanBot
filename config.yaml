@@ -8,75 +8,203 @@ mode: paper
 symbol: BTCUSDT
 loop_interval_seconds: 60
 
+# Beslissen op gesloten candles: agents draaien elke ronde (voor het overzicht),
+# maar de Trade agent opent/sluit alleen direct na het sluiten van een 15m-candle.
+# Zo gedraagt live zich hetzelfde als de backtest. Zet op null om elke ronde te beslissen.
+decide_on_candle_close: 15m
+sync_interval: 1m                # candles waarmee paper-SL/TP-hits worden gecontroleerd
+
 binance:
   base_url: https://fapi.binance.com   # publieke marktdata
   timeout: 10
 
 # -------------------------------------------------------------
-#  De 5 data-agents
+#  Extra (gratis, publieke) databronnen
+# -------------------------------------------------------------
+sources:
+  binance_spot: {enabled: true, base_url: https://data-api.binance.vision}  # spot-CVD
+  okx: {enabled: true}           # funding, open interest, gerealiseerde liquidaties
+  bybit: {enabled: true}         # funding, open interest
+  coinbase: {enabled: true}      # Coinbase-premium (Amerikaanse vraag)
+  deribit: {enabled: true}       # opties: skew, put/call, DVOL
+
+# -------------------------------------------------------------
+#  De data-agents
 #  Elke agent geeft een score van -100 (zeer bearish) tot +100 (zeer bullish).
 #  score >= threshold   -> signaal +1
 #  score <= -threshold  -> signaal -1
 #  anders               -> signaal  0
 #  weight = gewicht in de gewogen totaalscore
+#  Scores zijn genormaliseerd t.o.v. de eigen historie (z-score / volatiliteit),
+#  zodat een threshold van 30 in rustige en wilde markten ongeveer hetzelfde betekent.
 # -------------------------------------------------------------
 agents:
-  trend:                 # 1. Prijsactie / trend (candles, EMA's, MACD)
+  trend:                 # 1. Prijsactie: afstand tot EMA's in ATR, MACD, EMA-helling, ADX
     enabled: true
     threshold: 35
     weight: 1.5
     timeframes: {"15m": 0.2, "1h": 0.4, "4h": 0.4}
+    adx_weak: 15                 # ADX onder 15 -> score gedempt (geen trend)
+    adx_strong: 30               # ADX boven 30 -> volle score
 
-  derivatives:           # 2. Funding rate + long/short ratio's (positionering)
+  derivatives:           # 2. Funding (Binance+OKX+Bybit), premium, long/short ratio's
     enabled: true
     threshold: 30
     weight: 1.0
     period: 1h
     funding_neutral: 0.0001      # 0,01% per 8u = "normaal"
     funding_extreme: 0.0004      # afwijking die als extreem geldt
+    funding_history: 90          # ~30 dagen funding voor de z-score
 
-  open_interest:         # 3. Open interest vs prijs (nieuw geld in/uit)
+  open_interest:         # 3. OI-verandering vs prijs (meerdere beurzen) + flush-detectie
     enabled: true
     threshold: 30
     weight: 1.0
     period: 1h
-    lookback: 12                 # aantal periodes terug kijken
-    price_ref_pct: 2.0           # prijsbeweging die als 'sterk' geldt
-    oi_ref_pct: 3.0              # OI-verandering die als 'sterk' geldt
+    lookback: 12                 # verandering over 12 periodes
+    history: 500                 # historie voor normalisatie
+    flush_z: 2.0                 # OI-daling van 2x normaal + grote prijsbeweging = flush
+    flush_strength: 0.7
 
-  orderflow:             # 4. Taker buy/sell (CVD) + orderboek-onbalans
-    enabled: true
-    threshold: 30
-    weight: 1.0
-    interval: 5m
-    lookback: 24                 # 24 x 5m = 2 uur
-    cvd_ref: 0.12                # netto koopdruk-ratio die als 'sterk' geldt
-    book_band_pct: 0.5           # orderboek binnen +/-0,5% van mid
-    book_ref: 0.30
-
-  sentiment:             # 5. Fear & Greed index
+  orderflow:             # 4. Perp- + spot-CVD, CVD-divergentie, gemiddeld orderboek
     enabled: true
     threshold: 30
     weight: 0.75
-    mode: contrarian             # contrarian: extreme angst = bullish
+    interval: 5m
+    lookback: 24                 # 24 x 5m = 2 uur
+    history: 600
+    book_band_pct: 0.5           # orderboek binnen +/-0,5% van mid
+    book_ref: 0.30
+    book_snapshots: 5            # orderboek gemiddeld over 5 rondes (spoofing dempen)
+
+  sentiment:             # 5. Fear & Greed (alleen extremen) + crypto nieuws
+    enabled: true
+    threshold: 30
+    weight: 0.5
+    mode: contrarian             # extreme angst is bullish, extreme hebzucht bearish
+    fear_greed_weight: 0.5
+    fng_extremes_only: true      # F&G telt alleen mee onder 25 of boven 75
+    extreme_fear: 25
+    extreme_greed: 75
+    news:
+      enabled: true
+      weight: 0.5
+      lookback_hours: 24
+      half_life_hours: 6         # nieuws van 6 uur oud telt half zo zwaar
+      min_articles: 5
+      score_ref: 0.35
+      cache_minutes: 5
+      feeds:
+        - https://cointelegraph.com/rss
+        - https://www.coindesk.com/arc/outboundfeeds/rss/
+        - https://decrypt.co/feed
+        - https://bitcoinmagazine.com/feed
+        - https://www.theblock.co/rss.xml
+        - https://cryptoslate.com/feed/
+      llm:                       # headlines laten beoordelen door Claude (optioneel)
+        enabled: auto            # auto = aan als ANTHROPIC_API_KEY / `ant auth login` aanwezig is
+        model: claude-opus-5-5   # goedkoper: claude-haiku-5-5
+        effort: low
+        batch_size: 40
+        cache_file: state/news_llm_cache.json
+
+  liquidations:          # 6. Geschatte liquidation clusters + gerealiseerde liquidaties (OKX)
+    enabled: true
+    threshold: 30
+    weight: 1.0
+    period: 5m
+    bars: 500                    # 500 x 5m = ~41 uur open interest-historie
+    leverage_tiers:              # aangenomen verdeling van hefboom over posities
+      10: 0.30
+      25: 0.30
+      50: 0.25
+      100: 0.15
+    maintenance_margin: 0.004
+    bin_pct: 0.25
+    max_distance_pct: 6.0
+    decay_pct: 2.0
+    imbalance_ref: 0.6
+    realized_weight: 0.35        # aandeel van echte liquidaties (laatste 60 min) in de score
+    realized_window_min: 60
+    cascade_btc: 150             # zoveel BTC geliquideerd in het venster = cascade
+
+  coinbase_premium:      # 7. Coinbase BTC-USD vs Binance BTC-USDT (Amerikaanse vraag)
+    enabled: true
+    threshold: 30
+    weight: 0.75
+    interval: 15m
+    trend_bars: 4
+
+  options:               # 8. Deribit opties: 25-delta skew, put/call ratio, DVOL
+    enabled: true
+    threshold: 30
+    weight: 0.75
+    min_days: 7                  # expiry tussen 7 en 45 dagen
+    max_days: 45
+    skew_neutral: 1.5
+    skew_ref: 6.0
+    pcr_neutral: 0.8
+    pcr_ref: 0.6
+    dvol_ref_pct: 15
+
+# -------------------------------------------------------------
+#  Signaalfilter: tegen heen-en-weer springen rond de threshold
+# -------------------------------------------------------------
+signal_filter:
+  enabled: true
+  smoothing_alpha: 0.4           # EMA-smoothing van scores (1 = uit)
+  exit_ratio: 0.6                # signaal blijft tot score onder 60% van threshold zakt
+  confirm_cycles: 2              # nieuw signaal moet 2 beslismomenten aanhouden
+
+# -------------------------------------------------------------
+#  Marktregime (ADX op atr_timeframe): trend vs range
+# -------------------------------------------------------------
+regime:
+  enabled: true
+  adx_period: 14
+  adx_trend: 25                  # ADX >= 25 + duidelijke richting = trend
+  adx_range: 20                  # ADX <= 20 = range
+  weights:                       # gewicht-vermenigvuldigers per regime
+    trend: {trend: 1.3, open_interest: 1.1, orderflow: 1.1, sentiment: 0.6, derivatives: 0.8, options: 0.8}
+    range: {trend: 0.6, sentiment: 1.3, derivatives: 1.2, liquidations: 1.3, options: 1.1}
+  ignore_opposing_in_trend: [sentiment, derivatives]   # contrarian tegenstem telt niet bij trade MET de trend
+
+# -------------------------------------------------------------
+#  Macro-kalender: geen nieuwe trades rond FOMC / CPI / NFP enz.
+# -------------------------------------------------------------
+macro:
+  enabled: true
+  block_before_minutes: 30
+  block_after_minutes: 30
+  countries: [USD]
+  impacts: [High]
+  use_forexfactory: true         # gratis weekkalender (gecachet)
+  cache_file: state/macro_calendar.json
+  refresh_hours: 6
+  events: []                     # handmatig: - {title: "FOMC", time: "2026-12-16T19:00:00Z"}
 
 # -------------------------------------------------------------
 #  Trade agent - eigen regels om een trade te openen/sluiten
 # -------------------------------------------------------------
 trade_agent:
-  min_agents_ok: 4               # min. aantal agents met geldige data
+  min_agents_ok: 5               # min. aantal agents met geldige data
   long:
     min_votes: 3                 # min. aantal agents met +1
-    max_opposing: 0              # max. aantal agents met -1
+    max_opposing: 1              # max. aantal agents met -1
     min_weighted_score: 25       # gewogen totaalscore moet >= dit zijn
   short:
     min_votes: 3
-    max_opposing: 0
+    max_opposing: 1
     min_weighted_score: 25
   veto_agents: [trend]           # deze agents mogen NIET tegen de trade in wijzen
-  exit_on_opposite_votes: 3      # sluit positie als zoveel agents tegen je zijn
-  exit_weighted_score: 30        # ...of als de gewogen score zo ver tegen je is
-  cooldown_minutes: 30           # wachttijd na het sluiten van een trade
+  groups:                        # agents die op elkaar lijken tellen samen als 1 groep
+    momentum: [trend, open_interest, orderflow, coinbase_premium]
+    positioning: [derivatives, liquidations, options]
+    sentiment: [sentiment]
+  min_groups_agree: 2            # min. 2 onafhankelijke groepen moeten het eens zijn
+  exit_on_opposite_votes: 3
+  exit_weighted_score: 30
+  cooldown_minutes: 30
 
 # -------------------------------------------------------------
 #  Risk management
@@ -87,15 +215,49 @@ risk:
   max_leverage: 5
   atr_timeframe: 1h
   atr_period: 14
-  stop_atr_mult: 1.5             # stop loss = 1,5 x ATR
-  min_stop_pct: 0.4              # stop minimaal 0,4% van de prijs
-  take_profit_rr: 2.0            # take profit = 2 x risico (R:R 1:2)
-  breakeven_at_r: 1.0            # stop naar break-even bij +1R (0 = uit)
-  max_daily_loss_pct: 3.0        # stop met handelen na -3% op een dag
-  qty_step: 0.001                # BTC stapgrootte
+  stop_atr_mult: 1.5
+  min_stop_pct: 0.4
+  take_profit_rr: 2.0
+  breakeven_at_r: 1.0
+  max_daily_loss_pct: 3.0
+  qty_step: 0.001
   min_qty: 0.001
-  fee_rate: 0.0005               # taker fee (paper)
-  slippage_bps: 2                # gesimuleerde slippage (paper)
+  fee_rate: 0.0005
+  slippage_bps: 2
+  liquidation_levels:            # Trade agent gebruikt liq-clusters voor SL/TP
+    enabled: true
+    min_cluster_share: 0.10
+    tp_front_run_pct: 0.15
+    tp_min_rr: 1.5
+    tp_max_rr: 4.0
+    sl_buffer_pct: 0.2
+    sl_cluster_zone_atr: 0.75
+    max_stop_atr_mult: 3.0
+
+# -------------------------------------------------------------
+#  Backtest (python -m btcbot backtest)
+# -------------------------------------------------------------
+backtest:
+  days: 21                       # max ~29: Binance bewaart OI/long-short maar 30 dagen
+  step: 15m
+  sync_interval: 5m
+  oi_history: 168
+
+recorder:                        # eigen archief van OI, long/short en liquidaties (draait mee in `run`)
+  enabled: true
+  interval_minutes: 60
+  dir: data/history
+
+dashboard:                       # python -m btcbot dashboard
+  host: 127.0.0.1                # alleen deze computer
+  lan: false                     # true = ook op je telefoon (wifi/Tailscale), met toegangscode
+  port: 8080
+  reports_dir: backtests/latest  # waar backtest/evaluatie/gevoeligheid/walk-forward staan
+
+publish:                         # openbare momentopname op GitHub Pages (python -m btcbot publish)
+  enabled: false                 # true = `run` publiceert zelf elke interval_minutes (eerst 1x met de hand)
+  interval_minutes: 10           # GitHub Pages bouwt max ~10x per uur: niet lager dan 6
+  branch: gh-pages
 
 live:
   demo: true                     # true = Binance demo/testnet, false = ECHT GELD

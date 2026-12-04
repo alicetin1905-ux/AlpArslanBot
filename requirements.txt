@@ -6,3 +6,5 @@ PyYAML>=6.0
 ccxt>=4.4
 # Tests
 pytest>=8.0
+# Optioneel: AI-beoordeling van nieuws-headlines met Claude
+anthropic>=0.40

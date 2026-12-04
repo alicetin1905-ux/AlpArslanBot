@@ -53,15 +53,16 @@ def test_engine_full_cycle_opens_and_logs(cfg):
     assert rec["decision"]["action"] == "OPEN_LONG", rec["decision"]
     assert rec["position"]["side"] == "long"
     lines = open(cfg["paths"]["journal_file"]).read().splitlines()
-    assert json.loads(lines[-1])["decision"]["votes_long"] == 5
+    assert json.loads(lines[-1])["decision"]["votes_long"] == 6
 
     # next cycle with bearish agents -> close
     eng.hub = make_hub(trend=-1, fng=85)
     for a in eng.agents:
         a.hub = eng.hub
-    rec2 = eng.cycle(execute=True)
-    assert rec2["decision"]["action"] == "CLOSE"
-    assert rec2["position"] is None
+    # signal filter: the flip needs confirmation, so not on the very first bearish cycle
+    actions = [eng.cycle(execute=True)["decision"]["action"] for _ in range(4)]
+    assert actions[0] == "HOLD" and "CLOSE" in actions, actions
+    assert eng.broker.position is None
 
 
 def test_once_does_not_trade(cfg):

@@ -39,8 +39,11 @@ def test_open_short_when_consensus(cfg):
 
 
 def test_no_trade_with_opposing_vote(cfg):
+    cfg["trade_agent"]["long"]["max_opposing"] = 0
     d = agent(cfg).decide(results([1, 1, 1, 1, -1]), None, CTX, ACC)
     assert d.action == ta.WAIT and "few_opposing" in d.reason
+    cfg["trade_agent"]["long"]["max_opposing"] = 1   # default: 1 dissenter allowed
+    assert agent(cfg).decide(results([1, 1, 1, 1, -1]), None, CTX, ACC).action == ta.OPEN_LONG
 
 
 def test_veto_agent_blocks(cfg):
