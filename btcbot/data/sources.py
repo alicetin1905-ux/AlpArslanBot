@@ -52,4 +52,5 @@ def build_optional_sources(hub, cfg: dict) -> None:
             batch_size=int(llm.get("batch_size", 40)),
             cache_path=llm.get("cache_file", "state/news_llm_cache.json"),
         )
-        log.info("AI-nieuwsclassificatie actief (%s)", hub.news_classifier.model)
+        log.info("AI-nieuwsclassificatie aan (%s); wordt bij het eerste nieuws geprobeerd",
+                 hub.news_classifier.model)
