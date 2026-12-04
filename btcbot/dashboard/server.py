@@ -9,6 +9,7 @@ network, set DASHBOARD_TOKEN in .env: the pause/close buttons then need it.
 """
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -358,7 +359,18 @@ def make_handler(dash: Dashboard):
 
 def serve(cfg: dict, host: str = "127.0.0.1", port: int = 8080) -> None:
     dash = Dashboard(cfg)
-    server = ThreadingHTTPServer((host, port), make_handler(dash))
+    server = None
+    for p in range(port, port + 20):                 # port taken (e.g. by another app): try the next ones
+        try:
+            server = ThreadingHTTPServer((host, p), make_handler(dash))
+            break
+        except OSError as exc:
+            if exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                raise
+            print(f"Poort {p} is bezet, probeer {p + 1}...")
+    if server is None:
+        raise SystemExit(f"Poorten {port}-{port + 19} zijn bezet. Kies er zelf een met --port.")
+    port = server.server_address[1]
     print(f"Dashboard op http://{host}:{port}  (Ctrl+C om te stoppen)")
     if host not in ("127.0.0.1", "localhost") and not dash.token:
         print("LET OP: bereikbaar vanaf het netwerk zonder DASHBOARD_TOKEN - zet er een in .env")

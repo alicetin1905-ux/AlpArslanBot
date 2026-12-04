@@ -130,3 +130,19 @@ def test_http_endpoints_and_token(dash):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_serve_falls_back_to_next_free_port(dash, monkeypatch, capsys):
+    import socket
+    from btcbot.dashboard import server as srv
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen()
+    port = busy.getsockname()[1]
+    monkeypatch.setattr(srv.ThreadingHTTPServer, "serve_forever", lambda self: None)
+    try:
+        srv.serve(dash.cfg, "127.0.0.1", port)
+    finally:
+        busy.close()
+    out = capsys.readouterr().out
+    assert f"Poort {port} is bezet" in out and "Dashboard op http://127.0.0.1:" in out
