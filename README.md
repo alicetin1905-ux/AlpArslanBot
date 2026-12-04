@@ -129,6 +129,12 @@ Voor AI-nieuws (optioneel): `ant auth login`, of zet `ANTHROPIC_API_KEY=...` in 
 
 ## Gebruik
 
+**Op een Mac, het makkelijkst:** dubbelklik `start.command` in Finder. Dat maakt de eerste keer de omgeving aan,
+start de bot en het dashboard, en houdt de Mac wakker zolang het venster open is. Stoppen: Ctrl+C of het venster sluiten.
+
+Met de hand gaat het zo. Doe in een nieuw terminalvenster eerst `cd ~/AlpArslanBot` en `source .venv/bin/activate`;
+dan staat `(.venv)` vooraan en werkt `python`:
+
 ```bash
 python -m btcbot once                 # 1 analyse-ronde: alle agent-scores + beslissing, GEEN orders
 python -m btcbot run                  # bot draait elke loop_interval_seconds (paper of live volgens config)
