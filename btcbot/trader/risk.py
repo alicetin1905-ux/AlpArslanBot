@@ -17,6 +17,30 @@ class RiskManager:
         loss_pct = -pnl_today / start_equity * 100
         return loss_pct >= float(self.p["max_daily_loss_pct"])
 
+    def weekly_loss_hit(self, equity: float, pnl_week: float) -> bool:
+        limit = self.p.get("max_weekly_loss_pct")
+        if not limit:
+            return False
+        start_equity = equity - pnl_week
+        return start_equity <= 0 or -pnl_week / start_equity * 100 >= float(limit)
+
+    def risk_multiplier(self, conviction: float | None, loss_streak: int) -> tuple[float, dict]:
+        """Scale the risk per trade: more when many independent signals agree, less after losses."""
+        sz = self.p.get("sizing") or {}
+        mult, notes = 1.0, {}
+        conv = sz.get("conviction") or {}
+        if conv.get("enabled", False) and conviction is not None:
+            lo, hi = float(conv.get("min_mult", 0.5)), float(conv.get("max_mult", 1.5))
+            mult = lo + (hi - lo) * max(0.0, min(1.0, conviction))
+            notes["conviction"] = round(conviction, 2)
+        streak = sz.get("loss_streak") or {}
+        after = int(streak.get("after", 0) or 0)
+        if after and loss_streak >= after:
+            mult *= float(streak.get("mult", 0.5))
+            notes["loss_streak"] = loss_streak
+        notes["risk_mult"] = round(mult, 2)
+        return mult, notes
+
     def _round_qty(self, qty: float) -> float:
         step = float(self.p["qty_step"])
         return round(math.floor(qty / step + 1e-9) * step, 8)
@@ -67,7 +91,7 @@ class RiskManager:
 
     # ----------------------------------------------------------------- plan
     def build_plan(self, side: str, price: float, atr: float, equity: float,
-                   clusters: dict | None = None) -> TradePlan | None:
+                   clusters: dict | None = None, risk_mult: float = 1.0) -> TradePlan | None:
         """Return a TradePlan, or None when the trade is too small to place."""
         direction = 1 if side == "long" else -1
         stop_dist = max(atr * float(self.p["stop_atr_mult"]),
@@ -79,10 +103,19 @@ class RiskManager:
                                                                  target_dist, clusters)
             notes.update(extra)
 
+        trail = self.p.get("trailing_stop") or {}
+        partial = self.p.get("partial_tp") or {}
+        if trail.get("enabled", False) and partial.get("enabled", False) and trail.get("runner_tp_rr"):
+            # part is taken off early, the rest runs with a trailing stop towards a far target
+            runner = stop_dist * float(trail["runner_tp_rr"])
+            if runner > target_dist:
+                target_dist = runner
+                notes["tp_source"] = f"runner {trail['runner_tp_rr']}R (trailing stop)"
+
         stop = price - direction * stop_dist
         target = price + direction * target_dist
 
-        risk_usdt = equity * float(self.p["risk_per_trade_pct"]) / 100
+        risk_usdt = equity * float(self.p["risk_per_trade_pct"]) / 100 * risk_mult
         qty = risk_usdt / stop_dist
         max_notional = equity * float(self.p["max_leverage"])
         if qty * price > max_notional:
@@ -93,6 +126,13 @@ class RiskManager:
 
         leverage = max(1, min(int(self.p["max_leverage"]), math.ceil(qty * price / equity)))
         notes["rr"] = round(target_dist / stop_dist, 2)
+        partial_tp, partial_qty = None, 0.0
+        if partial.get("enabled", False):
+            pq = self._round_qty(qty * float(partial.get("fraction", 0.5)))
+            at = stop_dist * float(partial.get("at_r", 1.0))
+            if pq >= float(self.p["min_qty"]) and qty - pq >= float(self.p["min_qty"]) and at < target_dist:
+                partial_tp, partial_qty = round(price + direction * at, 1), pq
+                notes["partial"] = f"{pq} BTC bij {partial.get('at_r', 1.0)}R"
         return TradePlan(
             side=side,
             qty=qty,
@@ -102,4 +142,6 @@ class RiskManager:
             leverage=leverage,
             risk_usdt=round(qty * stop_dist, 2),
             notes=notes,
+            partial_tp=partial_tp,
+            partial_qty=partial_qty,
         )

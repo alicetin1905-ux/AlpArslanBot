@@ -9,7 +9,7 @@ from btcbot.trader import trade_agent as ta
 from btcbot.trader.models import AccountState, MarketContext
 from btcbot.trader.risk import RiskManager
 
-from .conftest import NOW_MS
+from .conftest import CLASSIC_CFG, NOW_MS
 
 
 def res(score, name="trend", threshold=30):
@@ -70,7 +70,7 @@ def test_regime_detects_trend_and_range():
 
 
 def agent(extra=None):
-    cfg = deep_merge(DEFAULTS, {"trade_agent": extra or {}})
+    cfg = deep_merge(CLASSIC_CFG, {"trade_agent": extra or {}})
     return ta.TradeAgent(cfg["trade_agent"], RiskManager(cfg["risk"]))
 
 

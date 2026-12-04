@@ -10,7 +10,7 @@ from btcbot.trader import trade_agent as ta
 from btcbot.trader.models import AccountState, MarketContext
 from btcbot.trader.risk import RiskManager
 
-from .conftest import NOW_MS, make_hub
+from .conftest import CLASSIC_CFG, NOW_MS, make_hub
 
 
 def frame(rows):
@@ -63,7 +63,7 @@ def test_agent_runs_on_market_data_and_is_json_safe():
 
 
 # ------------------------------------------------------------ Trade agent use
-RISK = DEFAULTS["risk"]
+RISK = CLASSIC_CFG["risk"]
 PRICE, ATR = 90_000.0, 600.0          # ATR stop = 900, ATR target = 1800 (2R)
 
 
@@ -111,6 +111,6 @@ def test_trade_agent_passes_clusters_to_plan():
     names = ["trend", "derivatives", "open_interest", "orderflow", "sentiment"]
     results = [AgentResult(n, 60, 1) for n in names[:4]] + [AgentResult("sentiment", 0, 0)]
     results.append(AgentResult("liquidations", 40, 1, details=clusters(above=[(92_700.0, 500.0)])))
-    agent = ta.TradeAgent(DEFAULTS["trade_agent"], RiskManager(RISK))
+    agent = ta.TradeAgent(CLASSIC_CFG["trade_agent"], RiskManager(RISK))
     d = agent.decide(results, None, MarketContext(PRICE, ATR, NOW_MS), AccountState(1000.0))
     assert d.action == ta.OPEN_LONG and "liq-cluster" in d.plan.notes["tp_source"]

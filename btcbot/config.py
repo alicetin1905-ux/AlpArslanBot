@@ -75,11 +75,14 @@ DEFAULTS: dict[str, Any] = {
                    "positioning": ["derivatives", "liquidations", "options"],
                    "sentiment": ["sentiment"]},
         "min_groups_agree": 2,
+        "entry": {"mode": "limit_pullback", "pullback_atr": 0.25, "timeout_minutes": 45},
         "exit_on_opposite_votes": 3,
         "exit_weighted_score": 30,
         "cooldown_minutes": 30,
     },
     "backtest": {"days": 21, "step": "15m", "sync_interval": "5m", "oi_history": 168},
+    "recorder": {"enabled": True, "interval_minutes": 60, "dir": "data/history"},
+    "dashboard": {"host": "127.0.0.1", "port": 8080},
     "risk": {
         "paper_starting_equity": 1000.0,
         "risk_per_trade_pct": 1.0,
@@ -93,8 +96,19 @@ DEFAULTS: dict[str, Any] = {
         "max_daily_loss_pct": 3.0,
         "qty_step": 0.001,
         "min_qty": 0.001,
-        "fee_rate": 0.0005,
-        "slippage_bps": 2,
+        "fee_rate": 0.0005,            # taker (market orders)
+        "maker_fee_rate": 0.0002,      # limit orders (limit entry, take-profit)
+        "slippage_bps": 1,             # basis-slippage
+        "slippage_atr_frac": 0.03,     # + 3% van de ATR (in bps van de prijs)
+        "slippage_per_million": 2,     # + 2 bps per 1 miljoen USDT positiegrootte
+        "paper_funding": True,
+        "max_weekly_loss_pct": 6.0,
+        "partial_tp": {"enabled": True, "at_r": 1.0, "fraction": 0.5},
+        "trailing_stop": {"enabled": True, "activate_at_r": 1.5, "atr_mult": 2.0, "min_step_atr": 0.1,
+                          "runner_tp_rr": 4.0},
+        "time_stop": {"enabled": True, "hours": 24, "min_r": 0.3},
+        "sizing": {"conviction": {"enabled": True, "min_mult": 0.5, "max_mult": 1.5},
+                   "loss_streak": {"after": 3, "mult": 0.5}},
         "liquidation_levels": {"enabled": True, "min_cluster_share": 0.10, "tp_front_run_pct": 0.15,
                                "tp_min_rr": 1.5, "tp_max_rr": 4.0, "sl_buffer_pct": 0.2,
                                "sl_cluster_zone_atr": 0.75, "max_stop_atr_mult": 3.0},
