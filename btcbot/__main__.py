@@ -10,6 +10,7 @@
     python -m btcbot record [--loop]             # OI / long-short / liquidaties archiveren
     python -m btcbot dashboard                   # webdashboard op http://127.0.0.1:8080
     python -m btcbot dashboard --lan             # ook op je telefoon (wifi of Tailscale), met toegangscode
+    python -m btcbot publish [--loop]            # openbare momentopname op GitHub Pages
 """
 from __future__ import annotations
 
@@ -179,7 +180,8 @@ def cmd_evaluate(cfg: dict, args) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="btcbot", description="Multi-agent BTC futures bot")
     parser.add_argument("command", choices=["once", "run", "status", "reset", "backtest", "evaluate",
-                                            "sensitivity", "walkforward", "record", "dashboard"])
+                                            "sensitivity", "walkforward", "record", "dashboard",
+                                            "publish"])
     parser.add_argument("-c", "--config", default="config.yaml")
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--days", type=float, help="backtest: aantal dagen (max ~29, Binance OI-limiet)")
@@ -216,6 +218,14 @@ def main() -> None:
     simple = {"reset": cmd_reset, "sensitivity": cmd_sensitivity, "walkforward": cmd_walkforward, "record": cmd_record}
     if args.command in simple:
         simple[args.command](cfg, args)
+        return
+    if args.command == "publish":
+        from .publish import publish_forever, publish_once
+        url = publish_once(cfg, interactive=True)
+        print("Gepubliceerd" + (f": {url}  (GitHub heeft ~1 minuut nodig, daarna tot 10 min cache)" if url else "."))
+        if args.loop:
+            print(f"Elke {cfg['publish']['interval_minutes']} minuten opnieuw. Ctrl+C om te stoppen.")
+            publish_forever(cfg, skip_first=True)
         return
     if args.command == "dashboard":
         from .dashboard.server import serve

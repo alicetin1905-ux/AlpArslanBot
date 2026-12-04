@@ -214,6 +214,10 @@ class Engine:
         interval = float(self.cfg["loop_interval_seconds"])
         rec_cfg = self.cfg.get("recorder") or {}
         last_record = 0.0
+        if (self.cfg.get("publish") or {}).get("enabled"):     # GitHub Pages snapshot in the background
+            import threading
+            from .publish import publish_forever
+            threading.Thread(target=publish_forever, args=(self.cfg,), daemon=True, name="publish").start()
         while True:
             started = time.monotonic()
             try:

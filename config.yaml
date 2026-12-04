@@ -254,6 +254,11 @@ dashboard:                       # python -m btcbot dashboard
   port: 8080
   reports_dir: backtests/latest  # waar backtest/evaluatie/gevoeligheid/walk-forward staan
 
+publish:                         # openbare momentopname op GitHub Pages (python -m btcbot publish)
+  enabled: false                 # true = `run` publiceert zelf elke interval_minutes (eerst 1x met de hand)
+  interval_minutes: 10           # GitHub Pages bouwt max ~10x per uur: niet lager dan 6
+  branch: gh-pages
+
 live:
   demo: true                     # true = Binance demo/testnet, false = ECHT GELD
   margin_mode: isolated

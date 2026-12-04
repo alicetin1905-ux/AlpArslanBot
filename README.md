@@ -140,6 +140,7 @@ python -m btcbot evaluate             # agents toetsen op logs/decisions.jsonl (
 python -m btcbot sensitivity          # hoe gevoelig is het resultaat voor elke instelling (±20%)
 python -m btcbot walkforward          # optimaliseren op het verleden, testen op de periode erna
 python -m btcbot record [--loop]      # eigen archief van OI, long/short en liquidaties opbouwen
+python -m btcbot publish [--loop]     # openbare momentopname van het dashboard op GitHub Pages
 ```
 
 Het paper-account start met **1000 USDT** (`risk.paper_starting_equity`). `reset` bewaart de oude state als
@@ -183,6 +184,23 @@ data en werken de knoppen niet. Deel het adres met niemand.
 - Je Mac moet aan blijven en mag niet slapen (Systeeminstellingen → Energie), anders stopt ook de bot.
 
 Altijd met `--lan` starten? Zet `lan: true` onder `dashboard:` in `config.yaml`.
+
+### Openbaar meekijken via GitHub Pages
+
+GitHub Pages kan alleen bestanden tonen; de bot blijft op je eigen computer draaien. `publish` zet elke
+10 minuten een momentopname van het dashboard (alleen lezen, zonder knoppen) op de branch `gh-pages`.
+
+1. Eenmalig, op GitHub: repository → *Settings* → *Pages* → *Build and deployment*: Source *Deploy from a branch*,
+   branch **gh-pages**, map **/ (root)** → *Save*. (Bestaat de branch nog niet, doe dan eerst stap 2.)
+2. Eenmalig, op je computer: `python -m btcbot publish`. Vraagt git om in te loggen, gebruik dan je GitHub-naam en
+   als wachtwoord een *personal access token* (GitHub → Settings → Developer settings → Fine-grained tokens,
+   alleen deze repository, *Contents: Read and write*). macOS onthoudt het daarna.
+3. Daarna automatisch: zet `enabled: true` onder `publish:` in `config.yaml`, dan publiceert `run` het zelf.
+   Of draai `python -m btcbot publish --loop` in een apart tabblad.
+
+Het adres is `https://<gebruikersnaam>.github.io/AlpArslanBot/`. De pagina loopt 10 tot 20 minuten achter
+(publicatie-interval plus de cache van GitHub). **Alles erop is openbaar**: saldo, trades, scores en instellingen.
+API-sleutels en `.env` worden nooit gepubliceerd. De branch bevat steeds maar één commit, dus de repository groeit niet.
 
 Elke ronde wordt volledig gelogd in `logs/decisions.jsonl` (alle scores, details, regime en beslissingen).
 De paper-state staat in `state/state.json`.
@@ -269,6 +287,7 @@ btcbot/
   backtest.py        historische replay zonder look-ahead
   optimize.py        gevoeligheid en walk-forward
   recorder.py        eigen data-archief
+  publish.py         momentopname van het dashboard naar GitHub Pages
   evaluate.py        IC / hit rate / overlap / gewichtsvoorstel
   dashboard/         web-dashboard (server.py + index.html, alleen standaardbibliotheek)
   engine.py          orchestratie van 1 ronde + loop

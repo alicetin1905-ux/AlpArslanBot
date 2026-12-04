@@ -292,6 +292,16 @@ details summary { cursor: pointer; color: var(--ink-2); font-size: 12px; margin-
 const $ = (s) => document.querySelector(s);
 const NS = "http://www.w3.org/2000/svg";
 let HOURS = 24, STATE = null, SERIES = null, REPORTS = null, SKEW = 0;
+// published snapshot on GitHub Pages (python -m btcbot publish): read-only, data from data/*.json
+const STATIC = !!document.querySelector('meta[name="btcbot-static"]');
+function staticPath(path) {
+  const u = new URL(path, location.origin), q = u.searchParams, v = "?v=" + Math.floor(Date.now() / 60000);
+  if (u.pathname === "/api/state") return "data/state.json" + v;
+  if (u.pathname === "/api/series") return `data/series-${q.get("hours")}.json` + v;
+  if (u.pathname === "/api/agent") return `data/agent-${encodeURIComponent(q.get("name"))}-${q.get("hours")}.json` + v;
+  if (u.pathname === "/api/reports") return "data/reports.json" + v;
+  return null;
+}
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // ------------------------------------------------------------------ meta (NL)
@@ -390,6 +400,13 @@ function askToken(rejected) {
   return TOKEN_ASK;
 }
 async function api(path, opts = {}, retried = false) {
+  if (STATIC) {
+    const sp = staticPath(path);
+    if (!sp) throw new Error("niet beschikbaar in de openbare weergave");
+    const r = await fetch(sp, { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status === 404 ? "nog niet gepubliceerd" : r.statusText);
+    return r.json();
+  }
   const headers = Object.assign({}, opts.headers || {});
   const token = localStorage.getItem("dashboardToken"); if (token) headers["X-Token"] = token;
   const r = await fetch(path, Object.assign({}, opts, { headers }));
@@ -429,6 +446,7 @@ function objView(o) {
 
 // ------------------------------------------------------------------ header
 function renderHeader(s) {
+  if (STATIC) return renderStaticHeader(s);
   const mode = $("#mode");
   mode.textContent = s.mode === "live" ? (s.demo ? "LIVE · DEMO" : "LIVE · ECHT GELD") : "PAPER";
   mode.style.borderColor = s.mode === "live" && !s.demo ? "var(--critical)" : "";
@@ -443,6 +461,17 @@ function renderHeader(s) {
   else { text = "Actief"; color = "var(--good)"; }
   dot.style.background = color; txt.textContent = text;
   $("#pause").textContent = s.paused ? "Hervat" : "Pauze";
+}
+function snapshotFresh(s) {
+  return s.published_at && serverNow() - s.published_at < 2.5 * (s.publish_interval || 600) * 1000;
+}
+function renderStaticHeader(s) {
+  $("#mode").textContent = (s.mode === "live" ? "LIVE" : "PAPER") + " · OPENBAAR";
+  const st = $("#status"), dot = st.querySelector(".dot"), txt = st.lastElementChild;
+  const fresh = snapshotFresh(s), mins = Math.round((s.publish_interval || 600) / 60);
+  if (!fresh) { txt.textContent = s.published_at ? `Geen update sinds ${ago((serverNow() - s.published_at) / 1000)}` : "Nog niet gepubliceerd"; dot.style.background = "var(--warning)"; }
+  else if (s.health.stale) { txt.textContent = "Bot draaide niet bij de laatste update"; dot.style.background = "var(--warning)"; }
+  else { txt.textContent = `Momentopname, elke ${mins} min bijgewerkt`; dot.style.background = "var(--good)"; }
 }
 function ago(sec) {
   if (sec < 90) return `${Math.max(0, Math.round(sec))} s geleden`;
@@ -759,6 +788,13 @@ function tick() {
   $("#updated").textContent = "laatste ronde " + ago(ageS);
   const txt = $("#cd-txt"), fg = $("#cd-fg");
   if (!txt || !fg) return;
+  if (STATIC) {
+    const iv = s.publish_interval || 600, left = iv - (serverNow() - (s.published_at || 0)) / 1000;
+    if (!NET.live) { txt.textContent = "geen recente update"; fg.setAttribute("stroke-dashoffset", 94.25); return; }
+    txt.textContent = left > 60 ? `volgende update ~${Math.ceil(left / 60)} min` : "update komt eraan…";
+    fg.setAttribute("stroke-dashoffset", (94.25 * clamp(left / iv, 0, 1)).toFixed(1));
+    return;
+  }
   const iv = s.loop_interval || 60, left = iv - ageS;
   if (!NET.live) { txt.textContent = "offline"; fg.setAttribute("stroke-dashoffset", 94.25); return; }
   txt.textContent = left > 0 ? `volgende ronde ~${Math.ceil(left)} s` : "ronde bezig…";
@@ -1238,7 +1274,8 @@ async function loadSeries() {
 async function poll() {
   try {
     const s = await api("/api/state");
-    SKEW = s.now - Date.now();
+    if (STATIC) { SKEW = 0; if (!snapshotFresh(s)) s.health.stale = true; }
+    else SKEW = s.now - Date.now();
     const newCycle = !STATE || (STATE.last || {}).ts !== s.last.ts;
     STATE = s;
     renderHeader(s);
@@ -1287,7 +1324,8 @@ if (window.ResizeObserver) new ResizeObserver(() => layoutLinks()).observe($("#n
 window.addEventListener("hashchange", route);
 
 poll().then(route); loadReports();
-setInterval(poll, 5000); setInterval(loadReports, 120000); setInterval(tick, 1000);
+if (STATIC) { $("#pause").hidden = true; $("#close").hidden = true; }
+setInterval(poll, STATIC ? 60000 : 5000); setInterval(loadReports, STATIC ? 300000 : 120000); setInterval(tick, 1000);
 NET.raf = requestAnimationFrame(frame);
 </script>
 </body>

@@ -83,6 +83,7 @@ DEFAULTS: dict[str, Any] = {
     "backtest": {"days": 21, "step": "15m", "sync_interval": "5m", "oi_history": 168},
     "recorder": {"enabled": True, "interval_minutes": 60, "dir": "data/history"},
     "dashboard": {"host": "127.0.0.1", "port": 8080},
+    "publish": {"enabled": False, "interval_minutes": 10, "branch": "gh-pages", "dir": ".publish", "remote": None},
     "risk": {
         "paper_starting_equity": 1000.0,
         "risk_per_trade_pct": 1.0,
