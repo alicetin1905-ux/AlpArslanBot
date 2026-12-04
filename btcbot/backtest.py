@@ -551,6 +551,16 @@ def run_backtest(cfg: dict, days: float = 21, step: str = "15m", end_ms: int | N
     return report
 
 
+def exit_kind(reason: str) -> str:
+    """Short, readable category for an exit reason (for the summary)."""
+    r = (reason or "").lower()
+    for key, kind in (("agents wijzen tegen", "tegenstemmen"), ("gewogen score", "score_tegen"),
+                      ("tijdstop", "tijdstop"), ("noodstop", "noodstop"), ("einde", "einde_backtest")):
+        if key in r:
+            return kind
+    return r.split(" ")[0] or "onbekend"
+
+
 def summarize(broker, equity_curve: list, start_equity: float) -> dict:
     from .brokers.base import trade_results
     fills = broker.trades
@@ -585,5 +595,5 @@ def summarize(broker, equity_curve: list, start_equity: float) -> dict:
         "fees": round(sum(t.fees for t in fills), 2),
         "funding": round(sum(t.funding for t in fills), 2),
         "partials": sum(1 for t in fills if t.partial),
-        "exit_reasons": pd.Series([t.reason.split(" ")[0] for t in finals]).value_counts().to_dict() if finals else {},
+        "exit_reasons": pd.Series([exit_kind(t.reason) for t in finals]).value_counts().to_dict() if finals else {},
     }

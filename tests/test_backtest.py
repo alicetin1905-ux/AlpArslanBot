@@ -105,3 +105,11 @@ def test_backtest_runs_on_synthetic_history(tmp_path):
     for name in ("trend", "derivatives", "open_interest", "orderflow", "liquidations", "coinbase_premium"):
         assert agents[name]["ok"], (name, agents[name]["error"])
     assert "options" not in agents            # no history -> disabled in backtests
+
+
+def test_exit_kind_groups_reasons():
+    from btcbot.backtest import exit_kind
+    assert exit_kind("3 agents wijzen tegen de positie in") == "tegenstemmen"
+    assert exit_kind("Gewogen score -31.0 tegen de positie") == "score_tegen"
+    assert exit_kind("Tijdstop: 24 uur open en pas +0.1R") == "tijdstop"
+    assert exit_kind("stop_loss") == "stop_loss" and exit_kind("take_profit") == "take_profit"
