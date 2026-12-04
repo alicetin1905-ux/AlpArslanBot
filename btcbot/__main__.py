@@ -9,6 +9,7 @@
     python -m btcbot walkforward --folds 4       # optimaliseren op verleden, testen op nieuwe data
     python -m btcbot record [--loop]             # OI / long-short / liquidaties archiveren
     python -m btcbot dashboard                   # webdashboard op http://127.0.0.1:8080
+    python -m btcbot dashboard --lan             # ook op je telefoon (wifi of Tailscale), met toegangscode
 """
 from __future__ import annotations
 
@@ -194,6 +195,8 @@ def main() -> None:
     parser.add_argument("--loop", action="store_true", help="record: blijven draaien (elk interval)")
     parser.add_argument("--host", help="dashboard: adres (standaard 127.0.0.1)")
     parser.add_argument("--port", type=int, help="dashboard: poort (standaard 8080)")
+    parser.add_argument("--lan", action="store_true",
+                        help="dashboard: ook bereikbaar op je telefoon (wifi/Tailscale), met toegangscode")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -217,7 +220,8 @@ def main() -> None:
     if args.command == "dashboard":
         from .dashboard.server import serve
         d = cfg.get("dashboard") or {}
-        serve(cfg, host=args.host or d.get("host", "127.0.0.1"), port=args.port or int(d.get("port", 8080)))
+        serve(cfg, host=args.host or d.get("host", "127.0.0.1"), port=args.port or int(d.get("port", 8080)),
+              lan=args.lan or bool(d.get("lan", False)))
         return
 
     from .engine import Engine

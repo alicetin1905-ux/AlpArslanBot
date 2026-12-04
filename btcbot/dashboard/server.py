@@ -4,15 +4,19 @@ Reads the bot's own files (state, decision journal, backtest reports) and writes
 only the control files PAUSE / CLOSE_NOW, which the running bot picks up on its
 next cycle. Python standard library only.
 
-Listens on 127.0.0.1 by default (only this computer). If you expose it on a
-network, set DASHBOARD_TOKEN in .env: the pause/close buttons then need it.
+Listens on 127.0.0.1 by default (only this computer). `--lan` listens on the
+network too (phone on the same wifi, or anywhere via Tailscale); every API call
+then needs DASHBOARD_TOKEN, which is created in .env on first use.
 """
 from __future__ import annotations
 
 import errno
+import hmac
 import json
 import logging
 import os
+import secrets
+import socket
 import threading
 import time
 from collections import deque
@@ -317,8 +321,16 @@ def make_handler(dash: Dashboard):
         def _json(self, obj, code: int = 200) -> None:
             self._send(code, json.dumps(obj, default=str).encode(), "application/json")
 
+        def _authorized(self) -> bool:
+            if not dash.token:
+                return True
+            given = self.headers.get("X-Token") or ""
+            return hmac.compare_digest(given.encode(), dash.token.encode())
+
         def do_GET(self):
             url = urlparse(self.path)
+            if url.path.startswith("/api/") and not self._authorized():
+                return self._json({"error": "token ontbreekt of is fout"}, 403)
             try:
                 if url.path in ("/", "/index.html"):
                     self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
@@ -345,7 +357,7 @@ def make_handler(dash: Dashboard):
         def do_POST(self):
             if urlparse(self.path).path != "/api/control":
                 return self._json({"error": "niet gevonden"}, 404)
-            if dash.token and self.headers.get("X-Token") != dash.token:
+            if not self._authorized():
                 return self._json({"error": "token ontbreekt of is fout"}, 403)
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -357,7 +369,36 @@ def make_handler(dash: Dashboard):
     return Handler
 
 
-def serve(cfg: dict, host: str = "127.0.0.1", port: int = 8080) -> None:
+def _local_ip(probe: str) -> str | None:
+    """The address this computer uses to reach `probe` (no packet is sent)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((probe, 80))
+            ip = s.getsockname()[0]
+        return None if ip.startswith("127.") or ip == "0.0.0.0" else ip
+    except OSError:
+        return None
+
+
+def ensure_token(env_file: Path = Path(".env")) -> str:
+    """DASHBOARD_TOKEN from the environment, or a new one appended to .env."""
+    token = os.getenv("DASHBOARD_TOKEN")
+    if token:
+        return token
+    token = secrets.token_urlsafe(9)
+    prefix = "" if not env_file.exists() or env_file.read_text().endswith("\n") or not env_file.read_text() else "\n"
+    with env_file.open("a") as fh:
+        fh.write(f"{prefix}# Toegangscode voor het dashboard op je telefoon (python -m btcbot dashboard --lan)\n"
+                 f"DASHBOARD_TOKEN={token}\n")
+    os.environ["DASHBOARD_TOKEN"] = token
+    print(f"Nieuwe toegangscode aangemaakt en bewaard in {env_file}.")
+    return token
+
+
+def serve(cfg: dict, host: str = "127.0.0.1", port: int = 8080, lan: bool = False) -> None:
+    if lan:
+        host = "0.0.0.0"
+        ensure_token()
     dash = Dashboard(cfg)
     server = None
     for p in range(port, port + 20):                 # port taken (e.g. by another app): try the next ones
@@ -371,9 +412,19 @@ def serve(cfg: dict, host: str = "127.0.0.1", port: int = 8080) -> None:
     if server is None:
         raise SystemExit(f"Poorten {port}-{port + 19} zijn bezet. Kies er zelf een met --port.")
     port = server.server_address[1]
-    print(f"Dashboard op http://{host}:{port}  (Ctrl+C om te stoppen)")
-    if host not in ("127.0.0.1", "localhost") and not dash.token:
-        print("LET OP: bereikbaar vanaf het netwerk zonder DASHBOARD_TOKEN - zet er een in .env")
+    q = f"/?token={dash.token}" if dash.token else ""
+    print(f"Dashboard op http://127.0.0.1:{port}{q}  (Ctrl+C om te stoppen)")
+    if host not in ("127.0.0.1", "localhost"):
+        if not dash.token:
+            print("LET OP: bereikbaar vanaf het netwerk zonder DASHBOARD_TOKEN - zet er een in .env")
+        wifi, tail = _local_ip("192.168.0.1"), _local_ip("100.100.100.100")
+        if wifi and not wifi.startswith("100."):
+            print(f"Op je telefoon (zelfde wifi):   http://{wifi}:{port}{q}")
+        if tail and tail.startswith("100."):
+            print(f"Op je telefoon (via Tailscale): http://{tail}:{port}{q}")
+        else:
+            print("Overal bereikbaar? Installeer Tailscale op deze computer en je telefoon (zie README).")
+        print("Deel dit adres met niemand: met de code kun je ook pauzeren en de noodstop gebruiken.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

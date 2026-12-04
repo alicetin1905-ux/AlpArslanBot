@@ -113,12 +113,19 @@ def test_http_endpoints_and_token(dash):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
-        html = urllib.request.urlopen(base + "/").read().decode()
+        html = urllib.request.urlopen(base + "/").read().decode()       # the page itself needs no code
         assert "Agent-netwerk" in html
-        a = json.loads(urllib.request.urlopen(base + "/api/agent?name=trend&hours=720").read())
+        with pytest.raises(urllib.error.HTTPError) as e:                 # its data does
+            urllib.request.urlopen(base + "/api/state")
+        assert e.value.code == 403
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(base + "/api/state", headers={"X-Token": "fout"}))
+        assert e.value.code == 403
+        get = lambda path: urllib.request.urlopen(urllib.request.Request(base + path, headers={"X-Token": "geheim"}))
+        a = json.loads(get("/api/agent?name=trend&hours=720").read())
         assert a["name"] == "trend"
         with pytest.raises(urllib.error.HTTPError) as e:
-            urllib.request.urlopen(base + "/api/agent?name=onbekend")
+            get("/api/agent?name=onbekend")
         assert e.value.code == 404
         req = urllib.request.Request(base + "/api/control", data=b'{"action": "pause"}', method="POST")
         with pytest.raises(urllib.error.HTTPError) as e:
@@ -146,3 +153,26 @@ def test_serve_falls_back_to_next_free_port(dash, monkeypatch, capsys):
         busy.close()
     out = capsys.readouterr().out
     assert f"Poort {port} is bezet" in out and "Dashboard op http://127.0.0.1:" in out
+
+
+def test_lan_mode_creates_and_reuses_access_code(tmp_path, monkeypatch, capsys, dash):
+    from btcbot.dashboard import server as srv
+    monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
+    env = tmp_path / ".env"
+    env.write_text("BINANCE_API_KEY=x")                       # no trailing newline
+    token = srv.ensure_token(env)
+    assert len(token) >= 12
+    assert env.read_text().splitlines()[0] == "BINANCE_API_KEY=x"
+    assert f"DASHBOARD_TOKEN={token}" in env.read_text().splitlines()
+    assert srv.ensure_token(env) == token                       # now in the environment: not added twice
+    assert env.read_text().count("DASHBOARD_TOKEN=") == 1
+    monkeypatch.setattr(srv.ThreadingHTTPServer, "serve_forever", lambda self: None)
+    monkeypatch.setattr(srv.ThreadingHTTPServer, "__init__", lambda self, addr, handler: setattr(self, "server_address", addr) or None)
+    monkeypatch.setattr(srv.ThreadingHTTPServer, "server_close", lambda self: None)
+    seen = {}
+    real_dash = srv.Dashboard
+    monkeypatch.setattr(srv, "Dashboard", lambda cfg: seen.setdefault("d", real_dash(cfg)))
+    srv.serve(dash.cfg, "127.0.0.1", 8080, lan=True)
+    assert seen["d"].token == token
+    out = capsys.readouterr().out
+    assert f"?token={token}" in out and "Deel dit adres met niemand" in out

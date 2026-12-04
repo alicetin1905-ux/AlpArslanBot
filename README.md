@@ -134,7 +134,7 @@ python -m btcbot once                 # 1 analyse-ronde: alle agent-scores + bes
 python -m btcbot run                  # bot draait elke loop_interval_seconds (paper of live volgens config)
 python -m btcbot status               # equity, open positie, laatste trades
 python -m btcbot reset                # paper-account opnieuw beginnen met 1000 USDT (--balance 5000 voor een ander bedrag)
-python -m btcbot dashboard            # web-dashboard op http://127.0.0.1:8080
+python -m btcbot dashboard            # web-dashboard op http://127.0.0.1:8080 (--lan: ook op je telefoon)
 python -m btcbot backtest --days 21   # replay van de afgelopen 21 dagen + evaluatie
 python -m btcbot evaluate             # agents toetsen op logs/decisions.jsonl (live/paper)
 python -m btcbot sensitivity          # hoe gevoelig is het resultaat voor elke instelling (±20%)
@@ -162,8 +162,27 @@ Het paper-account start met **1000 USDT** (`risk.paper_starting_equity`). `reset
   order bij de volgende ronde en pauzeert). Dat werkt via de bestanden `state/PAUSE` en `state/CLOSE_NOW`;
   die kun je ook zelf aanmaken.
 
-Het dashboard luistert standaard alleen op deze computer (127.0.0.1). Zet je het op het netwerk
-(`--host 0.0.0.0`), zet dan `DASHBOARD_TOKEN=...` in `.env`: de knoppen vragen er dan om.
+Het dashboard luistert standaard alleen op deze computer (127.0.0.1).
+
+### Dashboard op je telefoon
+
+```bash
+python -m btcbot dashboard --lan
+```
+
+De eerste keer maakt dit een toegangscode aan (`DASHBOARD_TOKEN` in `.env`) en print het adres voor je telefoon,
+bijvoorbeeld `http://192.168.1.23:8080/?token=...`. Open dat adres op je telefoon; de code wordt daarna onthouden
+(via Safari → Deel → *Zet op beginscherm* krijg je er een app-icoon voor). Zonder code toont het dashboard geen
+data en werken de knoppen niet. Deel het adres met niemand.
+
+- **Thuis (zelfde wifi)**: werkt direct. macOS vraagt de eerste keer of Python inkomende verbindingen mag
+  accepteren: kies *Sta toe*.
+- **Overal (4G/5G, onderweg)**: installeer de gratis app [Tailscale](https://tailscale.com/download) op je Mac
+  én je telefoon en log op beide in met hetzelfde account. Start het dashboard opnieuw met `--lan`: het print dan
+  ook een `100.x.x.x`-adres dat overal werkt, zonder poorten open te zetten in je router.
+- Je Mac moet aan blijven en mag niet slapen (Systeeminstellingen → Energie), anders stopt ook de bot.
+
+Altijd met `--lan` starten? Zet `lan: true` onder `dashboard:` in `config.yaml`.
 
 Elke ronde wordt volledig gelogd in `logs/decisions.jsonl` (alle scores, details, regime en beslissingen).
 De paper-state staat in `state/state.json`.

@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AlpArslan">
+<meta name="theme-color" content="#191919">
 <title>AlpArslanBot dashboard</title>
 <style>
 :root {
@@ -161,6 +164,14 @@ details summary { cursor: pointer; color: var(--ink-2); font-size: 12px; margin-
 .exec .val { font-weight: 650; }
 @media (max-width: 860px) {
   main { padding: 12px 10px 30px; }
+  header { padding: 8px 10px; gap: 6px 8px; position: static; }
+  header h1 { font-size: 15px; margin: 0; }
+  header .spacer { display: none; }
+  header button { padding: 4px 10px; font-size: 13px; }
+  #updated { order: 9; flex-basis: 100%; font-size: 12px; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .tile { padding: 9px 11px; }
+  .tile .value { font-size: 18px; }
   .net-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .atile { min-width: 0; }
   .atile .row { flex-wrap: wrap; }
@@ -363,8 +374,28 @@ const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
 const isScalar = (v) => v == null || ["number", "string", "boolean"].includes(typeof v);
 const serverNow = () => Date.now() + SKEW;
 
-async function api(path, opts) {
-  const r = await fetch(path, opts);
+// access code (dashboard --lan): taken from ?token=… once, then remembered on this device
+(function takeTokenFromUrl() {
+  const u = new URL(location.href), t = u.searchParams.get("token");
+  if (t) { localStorage.setItem("dashboardToken", t); u.searchParams.delete("token"); history.replaceState(null, "", u.pathname + u.search + u.hash); }
+})();
+let TOKEN_ASK = null;            // one prompt even when several requests are refused at once
+function askToken(rejected) {
+  if (localStorage.getItem("dashboardToken") !== rejected) return Promise.resolve(true);   // already answered
+  if (!TOKEN_ASK) TOKEN_ASK = new Promise((res) => setTimeout(() => {
+    const t = prompt("Toegangscode van het dashboard (DASHBOARD_TOKEN, staat in .env en in het terminalvenster):");
+    if (t) localStorage.setItem("dashboardToken", t.trim());
+    TOKEN_ASK = null; res(!!t);
+  }, 0));
+  return TOKEN_ASK;
+}
+async function api(path, opts = {}, retried = false) {
+  const headers = Object.assign({}, opts.headers || {});
+  const token = localStorage.getItem("dashboardToken"); if (token) headers["X-Token"] = token;
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  if (r.status === 403 && !retried) {
+    if (await askToken(token)) return api(path, opts, true);
+  }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 }
@@ -1225,15 +1256,8 @@ async function loadReports() { try { renderReports(await api("/api/reports")); }
 
 async function control(action, confirmText) {
   if (confirmText && !confirm(confirmText)) return;
-  const headers = { "Content-Type": "application/json" };
-  const token = localStorage.getItem("dashboardToken"); if (token) headers["X-Token"] = token;
-  try { await api("/api/control", { method: "POST", headers, body: JSON.stringify({ action }) }); }
-  catch (e) {
-    if (String(e.message).includes("token")) {
-      const t = prompt("DASHBOARD_TOKEN (uit .env):"); if (t) { localStorage.setItem("dashboardToken", t); return control(action); }
-    }
-    alert("Mislukt: " + e.message);
-  }
+  try { await api("/api/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) }); }
+  catch (e) { alert("Mislukt: " + e.message); }
   poll();
 }
 $("#pause").addEventListener("click", () => control(STATE && STATE.paused ? "resume" : "pause"));

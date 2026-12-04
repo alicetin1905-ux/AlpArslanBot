@@ -249,7 +249,8 @@ recorder:                        # eigen archief van OI, long/short en liquidati
   dir: data/history
 
 dashboard:                       # python -m btcbot dashboard
-  host: 127.0.0.1                # alleen deze computer; op het netwerk: zet DASHBOARD_TOKEN in .env
+  host: 127.0.0.1                # alleen deze computer
+  lan: false                     # true = ook op je telefoon (wifi/Tailscale), met toegangscode
   port: 8080
   reports_dir: backtests/latest  # waar backtest/evaluatie/gevoeligheid/walk-forward staan
 
