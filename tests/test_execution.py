@@ -245,3 +245,17 @@ def test_pause_and_emergency_close(cfg, tmp_path):
     rec = eng.cycle(execute=True)
     assert rec["executed"]["emergency"] and rec["position"] is None
     assert (tmp_path / "ctl" / "PAUSE").exists() and not (tmp_path / "ctl" / "CLOSE_NOW").exists()
+
+
+def test_reset_command_sets_balance(tmp_path, monkeypatch):
+    import json
+    import sys
+    from btcbot import __main__ as cli
+    cfg_file = tmp_path / "c.yaml"
+    cfg_file.write_text(f"paths:\n  state_file: {tmp_path / 's.json'}\n  journal_file: {tmp_path / 'j.jsonl'}\n")
+    (tmp_path / "s.json").write_text(json.dumps({"equity": 512.0, "trades": [], "position": None}))
+    monkeypatch.setattr(sys, "argv", ["btcbot", "reset", "-c", str(cfg_file)])
+    cli.main()
+    st = json.loads((tmp_path / "s.json").read_text())
+    assert st["equity"] == 1000.0 and st["starting_equity"] == 1000.0
+    assert list(tmp_path.glob("s.*.bak.json"))           # old state kept

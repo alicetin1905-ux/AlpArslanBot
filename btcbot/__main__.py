@@ -2,6 +2,7 @@
     python -m btcbot once     # 1 analyse-ronde, geen orders
     python -m btcbot run      # bot laten draaien (paper of live volgens config)
     python -m btcbot status   # equity, open positie en trade-historie
+    python -m btcbot reset [--balance 1000]      # paper-account opnieuw beginnen
     python -m btcbot backtest --days 21          # replay van Binance-historie + evaluatie
     python -m btcbot evaluate [--journal FILE]   # agents toetsen aan wat de prijs daarna deed
     python -m btcbot sensitivity                 # +/-20% per instelling op de laatste backtest
@@ -115,6 +116,23 @@ def cmd_backtest(cfg: dict, args) -> None:
         print("\nVoorstel config (NIET automatisch toegepast):\n" + ev["suggested_config"])
 
 
+def cmd_reset(cfg: dict, args) -> None:
+    """Start the paper account over with paper_starting_equity (or --balance)."""
+    import time
+    from .brokers.base import StateStore
+    if cfg["mode"] != "paper":
+        raise SystemExit("reset werkt alleen in paper mode (live gebruikt het echte Binance-saldo).")
+    path = Path(cfg["paths"]["state_file"])
+    balance = float(args.balance if args.balance is not None else cfg["risk"]["paper_starting_equity"])
+    if path.exists():
+        backup = path.with_name(f"{path.stem}.{time.strftime('%Y%m%d-%H%M%S')}.bak.json")
+        path.replace(backup)
+        print(f"Oude state bewaard als {backup}")
+    StateStore(path).save({"equity": balance, "starting_equity": balance, "position": None,
+                           "pending": None, "trades": []})
+    print(f"Paper-account gereset: saldo {balance:,.2f} USDT, geen open positie, geen trades.")
+
+
 def cmd_sensitivity(cfg: dict, args) -> None:
     from .optimize import format_sensitivity, run_sensitivity
     out = args.out or "backtests/latest"
@@ -159,8 +177,8 @@ def cmd_evaluate(cfg: dict, args) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="btcbot", description="Multi-agent BTC futures bot")
-    parser.add_argument("command", choices=["once", "run", "status", "backtest", "evaluate", "sensitivity",
-                                            "walkforward", "record", "dashboard"])
+    parser.add_argument("command", choices=["once", "run", "status", "reset", "backtest", "evaluate",
+                                            "sensitivity", "walkforward", "record", "dashboard"])
     parser.add_argument("-c", "--config", default="config.yaml")
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--days", type=float, help="backtest: aantal dagen (max ~29, Binance OI-limiet)")
@@ -171,6 +189,7 @@ def main() -> None:
     parser.add_argument("--sample", default="15m", help="evaluate: 1 meetpunt per interval")
     parser.add_argument("--horizons", default="1h,4h,12h", help="evaluate: forward-horizons")
     parser.add_argument("--main", default="4h", help="evaluate: horizon voor gewichtsvoorstel")
+    parser.add_argument("--balance", type=float, help="reset: startsaldo in USDT (standaard uit config)")
     parser.add_argument("--folds", type=int, default=4, help="walkforward: aantal test-periodes")
     parser.add_argument("--loop", action="store_true", help="record: blijven draaien (elk interval)")
     parser.add_argument("--host", help="dashboard: adres (standaard 127.0.0.1)")
@@ -191,7 +210,7 @@ def main() -> None:
     if args.command == "evaluate":
         cmd_evaluate(cfg, args)
         return
-    simple = {"sensitivity": cmd_sensitivity, "walkforward": cmd_walkforward, "record": cmd_record}
+    simple = {"reset": cmd_reset, "sensitivity": cmd_sensitivity, "walkforward": cmd_walkforward, "record": cmd_record}
     if args.command in simple:
         simple[args.command](cfg, args)
         return
