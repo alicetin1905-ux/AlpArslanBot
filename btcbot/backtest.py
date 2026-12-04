@@ -12,10 +12,13 @@ long/short ratios for the last 30 days only, which limits the window.
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import math
+import pickle
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -183,6 +186,45 @@ class HistoricalFearGreed:
         return past["value"].astype(int).tail(limit).tolist()[::-1]   # newest first
 
 
+class HistoricalExchange:
+    """Recorded OKX/Bybit data (see recorder.py) replayed like OkxPerp / BybitPerp."""
+
+    def __init__(self, name: str, clock: Callable[[], int], oi: pd.DataFrame | None,
+                 liquidations: pd.DataFrame | None = None):
+        self.name = name
+        self.clock = clock
+        self._oi = oi.sort_values("timestamp").reset_index(drop=True) if oi is not None else None
+        self._liq = liquidations.sort_values("ts").reset_index(drop=True) if liquidations is not None else None
+
+    def open_interest_hist(self, period: str = "1h", limit: int = 100) -> pd.DataFrame:
+        if self._oi is None or period != "1h":
+            raise RuntimeError(f"geen opgenomen OI voor {self.name} {period}")
+        df = self._oi.assign(_end=self._oi["timestamp"] + interval_ms(period))
+        return _closed_tail(df, self.clock(), limit, "_end")[["timestamp", "oi"]]
+
+    def liquidations(self, since_ms: int, max_pages: int = 5) -> list[dict]:
+        if self._liq is None:
+            raise RuntimeError(f"geen opgenomen liquidaties voor {self.name}")
+        now = self.clock()
+        d = self._liq[(self._liq["ts"] >= since_ms) & (self._liq["ts"] < now)]
+        return d[["ts", "side", "btc", "price"]].to_dict("records")
+
+
+def recorded_exchanges(cfg: dict, clock: Callable[[], int], start: int) -> list[HistoricalExchange]:
+    """Recorded exchange data, only when it covers the whole backtest (else results would shift mid-way)."""
+    from .recorder import load_series
+    out = []
+    okx_oi, okx_liq = load_series(cfg, "okx_oi_1h"), load_series(cfg, "okx_liquidations")
+    covered = lambda df, col: df is not None and int(df[col].min()) <= start   # noqa: E731
+    if covered(okx_oi, "timestamp") or covered(okx_liq, "ts"):
+        out.append(HistoricalExchange("okx", clock, okx_oi if covered(okx_oi, "timestamp") else None,
+                                      okx_liq if covered(okx_liq, "ts") else None))
+    by_oi = load_series(cfg, "bybit_oi_1h")
+    if covered(by_oi, "timestamp"):
+        out.append(HistoricalExchange("bybit", clock, by_oi))
+    return out
+
+
 # ------------------------------------------------------------------- download all
 def needed_intervals(cfg: dict) -> dict[str, int]:
     """interval -> number of bars of warm-up history the agents need."""
@@ -235,25 +277,36 @@ def download_history(cfg: dict, start: int, end: int, clock: _Clock, progress=pr
                       start - 8 * DAY_MS, end, 1500, lambda r: int(r[0]))
     premium = _kline_frame(pr)
 
-    def stats(path, period):
+    from .recorder import load_series
+
+    def stats(path, period, recorded_name):
         rows = fut.backward(path, {"symbol": sym, "period": period}, max(oi_floor, start - 30 * DAY_MS),
                             end, 500, lambda r: int(r["timestamp"]))
         df = pd.DataFrame(rows)
         for col in df.columns:
             if col not in ("symbol", "timestamp"):
                 df[col] = df[col].astype(float)
+        df = df.drop(columns=[c for c in ("symbol",) if c in df.columns])
+        rec = load_series(cfg, recorded_name)        # own archive: goes back further than 30 days
+        if rec is not None:
+            rec = rec[[c for c in df.columns if c in rec.columns]]
+            df = pd.concat([rec, df], ignore_index=True).drop_duplicates("timestamp", keep="last")
         df["timestamp"] = df["timestamp"].astype("int64")
-        return df
+        return df.sort_values("timestamp").reset_index(drop=True)
 
     a = cfg["agents"]
     oi = {}
     for period in {a["open_interest"]["period"], a["liquidations"]["period"]}:
         progress(f"  open interest {period} ...")
-        oi[period] = stats("/futures/data/openInterestHist", period)
+        oi[period] = stats("/futures/data/openInterestHist", period, f"oi_{period}")
     progress("  long/short ratio's ...")
     period = a["derivatives"].get("period", "1h")
-    gls = stats("/futures/data/globalLongShortAccountRatio", period)
-    tls = stats("/futures/data/topLongShortPositionRatio", period)
+    gls = stats("/futures/data/globalLongShortAccountRatio", period, f"global_ls_{period}")
+    tls = stats("/futures/data/topLongShortPositionRatio", period, f"top_ls_{period}")
+    first_oi = min(int(df["timestamp"].min()) for df in oi.values())
+    if first_oi > start:
+        progress(f"  LET OP: open interest pas beschikbaar vanaf {pd.to_datetime(first_oi, unit='ms')} "
+                 f"(Binance: 30 dagen; de recorder bouwt een langere historie op)")
 
     market = HistoricalMarket(clock, klines, funding, premium, oi, gls, tls)
 
@@ -281,7 +334,10 @@ def download_history(cfg: dict, start: int, end: int, clock: _Clock, progress=pr
     fg = requests.get("https://api.alternative.me/fng/", params={"limit": 0}, timeout=15).json()["data"]
     fng = HistoricalFearGreed(clock, pd.DataFrame(
         {"timestamp": [int(d["timestamp"]) * 1000 for d in fg], "value": [int(d["value"]) for d in fg]}))
-    return market, spot, coinbase, fng
+    exchanges = recorded_exchanges(cfg, clock, start)
+    if exchanges:
+        progress(f"  opgenomen beursdata gebruikt: {', '.join(e.name for e in exchanges)}")
+    return market, spot, coinbase, fng, exchanges
 
 
 def _download_coinbase(interval: str, start: int, end: int, clock: _Clock) -> HistoricalCoinbase | None:
@@ -329,71 +385,176 @@ def backtest_config(cfg: dict, out_dir: Path) -> dict:
     return c
 
 
-def run_backtest(cfg: dict, days: float = 21, step: str = "15m", end_ms: int | None = None,
-                 out_dir: str | Path | None = None, sources=None, progress=print) -> dict:
+@dataclass
+class Steps:
+    """Agent results and market context per backtest step (independent of the decision rules)."""
+    times: list
+    raw: list            # list[list[AgentResult]] (raw scores, before filter / thresholds)
+    ctx: list            # list[MarketContext]     (price, ATR, regime, funding)
+    step: str
+    agent_params: dict   # agent settings the scores were computed with (minus threshold/weight)
+
+
+def _agent_params(cfg: dict) -> dict:
+    return {name: {k: v for k, v in p.items() if k not in ("threshold", "weight")}
+            for name, p in cfg["agents"].items()}
+
+
+def compute_steps(cfg: dict, sources, start: int, end: int, step: str, progress=print) -> Steps:
+    """Run all agents once per step (the slow part of a backtest)."""
     from .agents import build_agents
-    from .brokers.base import StateStore
+    from .brokers.base import MemoryStore
     from .brokers.paper import PaperBroker
     from .data.hub import DataHub
     from .engine import Engine
 
+    market, spot, coinbase, fng = sources[:4]
+    exchanges = list(sources[4]) if len(sources) > 4 and sources[4] else []
+    clock = _Clock(start)
+    for s in [market, spot, coinbase, fng, *exchanges]:
+        if s is not None:
+            s.clock = clock
+    c = copy.deepcopy(cfg)
+    if coinbase is None:
+        c["agents"].setdefault("coinbase_premium", {})["enabled"] = False
+    hub = DataHub(market=market, sentiment=fng, news=None, spot=spot, exchanges=exchanges,
+                  coinbase=coinbase, options=None, clock=clock)
+    engine = Engine(c, hub=hub, broker=PaperBroker(MemoryStore()), agents=build_agents(hub, c), clock=clock)
+    step_ms = interval_ms(step)
+    n_steps = int((end - start) // step_ms)
+    times, raw, ctxs = [], [], []
+    for i in range(n_steps + 1):
+        clock.t = start + i * step_ms
+        try:
+            ctx = engine.base_context()
+            raw.append(engine.run_agents())
+            ctxs.append(ctx)
+            times.append(clock.t)
+        except Exception as exc:
+            log.debug("stap %s mislukt: %s", clock.t, exc)
+        if progress and i % max(1, n_steps // 10) == 0:
+            progress(f"  scores berekenen {i / max(n_steps, 1) * 100:3.0f}%")
+    return Steps(times, raw, ctxs, step, _agent_params(c))
+
+
+def apply_rules(results: list, cfg: dict) -> list:
+    """Re-apply threshold / weight / enabled from cfg to stored raw agent results."""
+    from dataclasses import replace
+
+    from .agents import score_to_signal
+    out = []
+    for r in results:
+        p = cfg["agents"].get(r.name) or {}
+        if not p.get("enabled", True):
+            continue
+        thr = float(p.get("threshold", r.threshold))
+        out.append(replace(r, threshold=thr, weight=float(p.get("weight", r.weight)),
+                           signal=score_to_signal(r.score, thr) if r.ok else 0))
+    return out
+
+
+def replay(cfg: dict, steps: Steps, sources, out_dir: str | Path | None = None,
+           i0: int = 0, i1: int | None = None) -> tuple[dict, object]:
+    """Run signal filter + Trade agent + paper broker over stored steps (fast).
+
+    out_dir=None: in memory, no journal (parameter sweeps)."""
+    from .brokers.base import MemoryStore, StateStore
+    from .brokers.paper import PaperBroker
+    from .data.hub import DataHub
+    from .engine import Engine
+    from .trader.models import MarketContext
+
+    out = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
+    c = backtest_config(cfg, out)
+    if out_dir is None:
+        c["paths"] = {"state_file": str(out / "unused_state.json"), "journal_file": None,
+                      "control_dir": str(out / "no_controls")}
+        c["lightweight_records"] = True
+        store = MemoryStore()
+    else:
+        out.mkdir(parents=True, exist_ok=True)
+        for f in ("state.json", "journal.jsonl"):
+            (out / f).unlink(missing_ok=True)
+        c["paths"]["control_dir"] = str(out / "controls")
+        store = StateStore(out / "state.json")
+    market = sources[0]
+    clock = _Clock(steps.times[i0] if steps.times else 0)
+    market.clock = clock
+    hub = DataHub(market=market, sentiment=None, clock=clock)
+    broker = PaperBroker.from_risk(store, c["risk"])
+    engine = Engine(c, hub=hub, broker=broker, agents=[], clock=clock)
+
+    equity_curve = []
+    idx = range(i0, len(steps.times) if i1 is None else min(i1, len(steps.times)))
+    for i in idx:
+        clock.t = steps.times[i]
+        try:
+            rec = engine.cycle(execute=True, raw=apply_rules(steps.raw[i], c), base_ctx=steps.ctx[i])
+            equity_curve.append((clock.t, rec["equity"], rec["price"]))
+        except Exception as exc:
+            log.debug("replay stap %s mislukt: %s", clock.t, exc)
+    if equity_curve:
+        last_t, _, last_price = equity_curve[-1]
+        if broker.pending:
+            broker.cancel_pending("einde backtest")
+        if broker.position:   # close at the end so results are comparable
+            broker.close(MarketContext(last_price, steps.ctx[idx[-1]].atr, last_t), "einde backtest")
+        equity_curve[-1] = (last_t, broker.equity(), last_price)
+    report = summarize(broker, equity_curve, float(c["risk"]["paper_starting_equity"]))
+    return report, broker
+
+
+def save_cache(out: Path, steps: Steps, sources) -> Path:
+    path = Path(out) / "cache.pkl"
+    with open(path, "wb") as fh:
+        pickle.dump({"steps": steps, "sources": sources}, fh)
+    return path
+
+
+def load_cache(out: str | Path, cfg: dict | None = None) -> tuple[Steps, tuple]:
+    path = Path(out) / "cache.pkl"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} niet gevonden - draai eerst: python -m btcbot backtest")
+    with open(path, "rb") as fh:
+        d = pickle.load(fh)
+    if cfg is not None and d["steps"].agent_params != _agent_params(backtest_config(cfg, Path(out))):
+        log.warning("Agent-instellingen zijn veranderd sinds de backtest; scores komen uit de oude run. "
+                    "Draai de backtest opnieuw voor exacte resultaten.")
+    return d["steps"], d["sources"]
+
+
+NOT_IN_BACKTEST = ["orderboek", "nieuws", "Deribit opties", "macro-kalender"]
+
+
+def run_backtest(cfg: dict, days: float = 21, step: str = "15m", end_ms: int | None = None,
+                 out_dir: str | Path | None = None, sources=None, progress=print) -> dict:
     out = Path(out_dir or tempfile.mkdtemp(prefix="backtest_"))
     out.mkdir(parents=True, exist_ok=True)
     c = backtest_config(cfg, out)
-    for f in ("state.json", "journal.jsonl"):
-        (out / f).unlink(missing_ok=True)
 
     step_ms = interval_ms(step)
     end = end_ms or (int(time.time() * 1000) // step_ms) * step_ms
     start = end - int(days * DAY_MS)
-    clock = _Clock(start)
-
     if sources is None:
         progress(f"Historie downloaden ({days:g} dagen + opwarmperiode) ...")
-        sources = download_history(c, start, end, clock, progress)
-    market, spot, coinbase, fng = sources
-    for s in (market, spot, coinbase, fng):
-        if s is not None:
-            s.clock = clock
-
-    hub = DataHub(market=market, sentiment=fng, news=None, spot=spot, exchanges=[], coinbase=coinbase,
-                  options=None, clock=clock)
-    if coinbase is None:
-        c["agents"].setdefault("coinbase_premium", {})["enabled"] = False
-    risk = c["risk"]
-    broker = PaperBroker(StateStore(out / "state.json"), risk["paper_starting_equity"], risk["fee_rate"],
-                         risk["slippage_bps"])
-    engine = Engine(c, hub=hub, broker=broker, agents=build_agents(hub, c), clock=clock)
-
-    equity_curve = []
-    t = start
-    n_steps = int((end - start) // step_ms)
-    for i in range(n_steps + 1):
-        clock.t = t
-        try:
-            rec = engine.cycle(execute=True)
-            equity_curve.append((t, rec["equity"], rec["price"]))
-        except Exception as exc:
-            log.debug("stap %s mislukt: %s", t, exc)
-        if progress and i % max(1, n_steps // 10) == 0:
-            progress(f"  {i / max(n_steps, 1) * 100:3.0f}%  equity {broker.equity():,.2f}")
-        t += step_ms
-
-    if broker.position:   # close at the end so results are comparable
-        from .trader.models import MarketContext
-        broker.close(MarketContext(market.last_price(c["symbol"]), 0, end), "einde backtest")
-
-    report = summarize(broker, equity_curve, float(risk["paper_starting_equity"]))
-    report.update({"days": days, "step": step, "out_dir": str(out),
-                   "journal": str(out / "journal.jsonl"),
-                   "not_in_backtest": ["orderboek", "nieuws", "Deribit opties", "OKX/Bybit",
-                                       "gerealiseerde liquidaties", "macro-kalender"]})
+        sources = download_history(c, start, end, _Clock(start), progress)
+    steps = compute_steps(c, sources, start, end, step, progress)
+    try:
+        save_cache(out, steps, sources)
+    except Exception as exc:          # caching is a convenience
+        log.warning("Cache opslaan mislukt: %s", exc)
+    report, _ = replay(cfg, steps, sources, out_dir=out)
+    extra = [] if len(sources) > 4 and sources[4] else ["OKX/Bybit", "gerealiseerde liquidaties"]
+    report.update({"days": days, "step": step, "out_dir": str(out), "journal": str(out / "journal.jsonl"),
+                   "not_in_backtest": NOT_IN_BACKTEST + extra})
+    (out / "report.json").write_text(json.dumps(report, indent=2))
     return report
 
 
 def summarize(broker, equity_curve: list, start_equity: float) -> dict:
-    trades = broker.trades
-    pnls = [t.pnl for t in trades]
+    from .brokers.base import trade_results
+    fills = broker.trades
+    pnls = trade_results(fills)                       # per position (partials summed)
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p <= 0]
     eq = pd.Series([e for _, e, _ in equity_curve]) if equity_curve else pd.Series([start_equity])
@@ -408,18 +569,21 @@ def summarize(broker, equity_curve: list, start_equity: float) -> dict:
     else:
         sharpe, bh = None, 0.0
     end_equity = broker.equity()
+    finals = [t for t in fills if not t.partial]
     return {
         "start_equity": start_equity,
         "end_equity": round(end_equity, 2),
         "return_pct": round((end_equity / start_equity - 1) * 100, 2),
         "buy_and_hold_pct": round(bh, 2),
-        "trades": len(trades),
-        "winrate_pct": round(len(wins) / len(trades) * 100, 1) if trades else 0.0,
+        "trades": len(pnls),
+        "winrate_pct": round(len(wins) / len(pnls) * 100, 1) if pnls else 0.0,
         "profit_factor": round(sum(wins) / -sum(losses), 2) if losses and sum(losses) < 0 else None,
         "avg_win": round(sum(wins) / len(wins), 2) if wins else 0.0,
         "avg_loss": round(sum(losses) / len(losses), 2) if losses else 0.0,
         "max_drawdown_pct": round(max_dd, 2),
         "sharpe": None if sharpe is None else round(sharpe, 2),
-        "fees": round(sum(t.fees for t in trades), 2),
-        "exit_reasons": pd.Series([t.reason.split(" ")[0] for t in trades]).value_counts().to_dict() if trades else {},
+        "fees": round(sum(t.fees for t in fills), 2),
+        "funding": round(sum(t.funding for t in fills), 2),
+        "partials": sum(1 for t in fills if t.partial),
+        "exit_reasons": pd.Series([t.reason.split(" ")[0] for t in finals]).value_counts().to_dict() if finals else {},
     }

@@ -152,6 +152,13 @@ class Engine:
         if execute and executed is None:
             executed = self._execute(decision, ctx)
 
+        if self.journal is None and self.cfg.get("lightweight_records"):
+            # optimizer sweeps: skip serializing every agent's details
+            if hasattr(self.broker, "events"):
+                self.broker.events.clear()
+            return {"ts": ctx.now_ms, "price": ctx.price, "equity": self.broker.equity(),
+                    "decision": {"action": decision.action}, "closed_by_sl_tp": closed}
+
         record = {
             "ts": ctx.now_ms,
             "price": ctx.price,

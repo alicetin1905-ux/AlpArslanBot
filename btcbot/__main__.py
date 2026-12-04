@@ -4,6 +4,10 @@
     python -m btcbot status   # equity, open positie en trade-historie
     python -m btcbot backtest --days 21          # replay van Binance-historie + evaluatie
     python -m btcbot evaluate [--journal FILE]   # agents toetsen aan wat de prijs daarna deed
+    python -m btcbot sensitivity                 # +/-20% per instelling op de laatste backtest
+    python -m btcbot walkforward --folds 4       # optimaliseren op verleden, testen op nieuwe data
+    python -m btcbot record [--loop]             # OI / long-short / liquidaties archiveren
+    python -m btcbot dashboard                   # webdashboard op http://127.0.0.1:8080
 """
 from __future__ import annotations
 
@@ -101,7 +105,7 @@ def cmd_backtest(cfg: dict, args) -> None:
                        ("trades", "trades"), ("winrate_pct", "winrate %"), ("profit_factor", "profit factor"),
                        ("avg_win", "gem. winst"), ("avg_loss", "gem. verlies"),
                        ("max_drawdown_pct", "max drawdown %"), ("sharpe", "sharpe"), ("fees", "fees"),
-                       ("exit_reasons", "exits")):
+                       ("funding", "funding"), ("partials", "deels winst"), ("exit_reasons", "exits")):
         print(f"  {label:<16} {rep[key]}")
     print(f"  niet in backtest: {', '.join(rep['not_in_backtest'])}")
     print(f"  journal: {rep['journal']}")
@@ -109,6 +113,37 @@ def cmd_backtest(cfg: dict, args) -> None:
         ev = run_evaluation(rep["journal"], out=Path(rep["out_dir"]) / "evaluation.json")
         print("\n" + format_report(ev))
         print("\nVoorstel config (NIET automatisch toegepast):\n" + ev["suggested_config"])
+
+
+def cmd_sensitivity(cfg: dict, args) -> None:
+    from .optimize import format_sensitivity, run_sensitivity
+    out = args.out or "backtests/latest"
+    try:
+        rep = run_sensitivity(cfg, out)
+    except FileNotFoundError as exc:
+        raise SystemExit(str(exc)) from None
+    print("\n" + format_sensitivity(rep))
+
+
+def cmd_walkforward(cfg: dict, args) -> None:
+    from .optimize import format_walk_forward, run_walk_forward
+    out = args.out or "backtests/latest"
+    try:
+        rep = run_walk_forward(cfg, out, folds=args.folds)
+    except (FileNotFoundError, ValueError) as exc:
+        raise SystemExit(str(exc)) from None
+    print("\n" + format_walk_forward(rep))
+
+
+def cmd_record(cfg: dict, args) -> None:
+    from .recorder import coverage, record_forever, record_once
+    if args.loop:
+        record_forever(cfg, float((cfg.get("recorder") or {}).get("interval_minutes", 60)))
+        return
+    added = record_once(cfg)
+    print("Nieuw opgeslagen:", ", ".join(f"{k} +{v}" if v >= 0 else f"{k} MISLUKT" for k, v in added.items()))
+    for name, c in coverage(cfg).items():
+        print(f"  {name:<18} {c['rows']:>7} rijen  {fmt_ts(c['from'])} .. {fmt_ts(c['to'])}")
 
 
 def cmd_evaluate(cfg: dict, args) -> None:
@@ -124,7 +159,8 @@ def cmd_evaluate(cfg: dict, args) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="btcbot", description="Multi-agent BTC futures bot")
-    parser.add_argument("command", choices=["once", "run", "status", "backtest", "evaluate"])
+    parser.add_argument("command", choices=["once", "run", "status", "backtest", "evaluate", "sensitivity",
+                                            "walkforward", "record", "dashboard"])
     parser.add_argument("-c", "--config", default="config.yaml")
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--days", type=float, help="backtest: aantal dagen (max ~29, Binance OI-limiet)")
@@ -135,6 +171,10 @@ def main() -> None:
     parser.add_argument("--sample", default="15m", help="evaluate: 1 meetpunt per interval")
     parser.add_argument("--horizons", default="1h,4h,12h", help="evaluate: forward-horizons")
     parser.add_argument("--main", default="4h", help="evaluate: horizon voor gewichtsvoorstel")
+    parser.add_argument("--folds", type=int, default=4, help="walkforward: aantal test-periodes")
+    parser.add_argument("--loop", action="store_true", help="record: blijven draaien (elk interval)")
+    parser.add_argument("--host", help="dashboard: adres (standaard 127.0.0.1)")
+    parser.add_argument("--port", type=int, help="dashboard: poort (standaard 8080)")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -150,6 +190,15 @@ def main() -> None:
         return
     if args.command == "evaluate":
         cmd_evaluate(cfg, args)
+        return
+    simple = {"sensitivity": cmd_sensitivity, "walkforward": cmd_walkforward, "record": cmd_record}
+    if args.command in simple:
+        simple[args.command](cfg, args)
+        return
+    if args.command == "dashboard":
+        from .dashboard.server import serve
+        d = cfg.get("dashboard") or {}
+        serve(cfg, host=args.host or d.get("host", "127.0.0.1"), port=args.port or int(d.get("port", 8080)))
         return
 
     from .engine import Engine

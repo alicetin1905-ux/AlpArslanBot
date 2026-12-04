@@ -95,7 +95,7 @@ def record_once(cfg: dict, hub=None) -> dict[str, int]:
     if (src.get("bybit") or {}).get("enabled", True):
         bybit = BybitPerp(symbol=sym, timeout=timeout)
         save("bybit_oi_1h", lambda: bybit.open_interest_hist("1h", 200), ["timestamp"])
-    log.info("recorder: %s", ", ".join(f"{k} +{v}" for k, v in added.items()))
+    log.info("recorder: %s", ", ".join(f"{k} +{v}" if v >= 0 else f"{k} mislukt" for k, v in added.items()))
     return added
 
 
