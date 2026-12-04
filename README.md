@@ -95,13 +95,28 @@ ForexFactory-weekkalender (gecachet). Eigen events toevoegen kan onder `macro.ev
 6. geen `veto_agents` tegen de richting in (standaard: `trend`)
 7. geen macro-event, geen cooldown, dagelijks verlieslimiet niet bereikt, en het is een beslismoment (candle close)
 
-**Risk management**
+**Entry** (`trade_agent.entry`): standaard een **limit order op een pullback** (`pullback_atr` 0,25 × ATR onder/boven
+de prijs, post-only, `timeout_minutes` 45 geldig). Valt het signaal weg of komt er een blokkade, dan trekt de bot de
+order in (`CANCEL_ENTRY`). Met `mode: market` koopt hij direct.
+
+**Risk management** (`risk`)
 - Stop-loss = `stop_atr_mult` × ATR(14, 1h), minimaal `min_stop_pct` van de prijs (of voorbij een liq-cluster)
 - Take-profit = `take_profit_rr` × risico (1:2), of net vóór een liq-cluster
 - Positiegrootte zo dat je bij de stop max. `risk_per_trade_pct` (1%) verliest, met `max_leverage` als plafond
-- Stop naar break-even bij +1R; na `max_daily_loss_pct` verlies op een dag geen nieuwe trades meer
+- **Sizing** (`risk.sizing`): sterke setups (hoge score, veel groepen eens) krijgen tot 1,5× risico, zwakke 0,5×;
+  na 3 verliezende posities op rij halveert het risico tot er weer een winnaar is
+- Na `max_daily_loss_pct` (3%) verlies op een dag of `max_weekly_loss_pct` (6%) in een week: geen nieuwe trades
 
-**Sluiten**: SL of TP geraakt, of `exit_on_opposite_votes` agents tegen de positie, of de gewogen score `exit_weighted_score` tegen je.
+**Exits**
+- **Deels winst nemen** (`partial_tp`): 50% dicht bij +1R, daarna stop naar break-even
+- **Trailing stop** (`trailing_stop`): vanaf +1,5R volgt de stop op 2 × ATR van de beste prijs; de rest loopt door
+  tot maximaal 4R (`runner_tp_rr`)
+- **Tijdstop** (`time_stop`): na 24 uur nog niet +0,3R → sluiten
+- Of: `exit_on_opposite_votes` agents tegen de positie, of de gewogen score `exit_weighted_score` tegen je
+
+**Kosten** (paper en backtest rekenen ze mee): taker fee + slippage (basis + deel van de ATR + groter bij grote orders)
+voor market orders en stops; maker fee zonder slippage voor limit entries en take-profits; funding elke 8 uur
+(00/08/16 UTC) over de open positie.
 
 ## Installatie
 
@@ -118,9 +133,37 @@ Voor AI-nieuws (optioneel): `ant auth login`, of zet `ANTHROPIC_API_KEY=...` in 
 python -m btcbot once                 # 1 analyse-ronde: alle agent-scores + beslissing, GEEN orders
 python -m btcbot run                  # bot draait elke loop_interval_seconds (paper of live volgens config)
 python -m btcbot status               # equity, open positie, laatste trades
+python -m btcbot reset                # paper-account opnieuw beginnen met 1000 USDT (--balance 5000 voor een ander bedrag)
+python -m btcbot dashboard            # web-dashboard op http://127.0.0.1:8080
 python -m btcbot backtest --days 21   # replay van de afgelopen 21 dagen + evaluatie
 python -m btcbot evaluate             # agents toetsen op logs/decisions.jsonl (live/paper)
+python -m btcbot sensitivity          # hoe gevoelig is het resultaat voor elke instelling (±20%)
+python -m btcbot walkforward          # optimaliseren op het verleden, testen op de periode erna
+python -m btcbot record [--loop]      # eigen archief van OI, long/short en liquidaties opbouwen
 ```
+
+Het paper-account start met **1000 USDT** (`risk.paper_starting_equity`). `reset` bewaart de oude state als
+`state/state.<tijd>.bak.json`.
+
+### Dashboard
+
+`python -m btcbot dashboard` (in een tweede terminal naast `run`) toont live:
+
+- **Agent-netwerk**: de Trade agent in het midden, verbonden met alle scoring agents. Datapulsen lopen elke ronde
+  van de agents naar de Trade agent (blauw = bullish, rood = bearish, grijs = neutraal; sterkere score = meer pulsen),
+  en van de Trade agent naar de uitvoering als er een order of positie is. Met aftelring tot de volgende ronde.
+  Een agent zonder data krijgt een rode stippellijn.
+- **Per agent een eigen pagina** (klik op een tegel): score en ruwe score over tijd met signaalwissels, gewicht
+  (basis × regime), bijdrage aan de totaalscore, alle details van deze ronde (bv. de liquidatiekaart of de
+  trend per tijdframe), elk getal als grafiek over tijd, de instellingen en de betrouwbaarheid uit de evaluatie.
+- **Trade agent-pagina**: waarom deze beslissing (checks), bijdrage per agent, groepen, alle beslissingen en regels.
+- Saldo, gewogen score, prijs met trades, trade-tabel, backtest/evaluatie/gevoeligheid/walk-forward.
+- Knoppen **Pauze** (geen nieuwe trades, open posities worden nog beheerd) en **Noodstop** (sluit positie en
+  order bij de volgende ronde en pauzeert). Dat werkt via de bestanden `state/PAUSE` en `state/CLOSE_NOW`;
+  die kun je ook zelf aanmaken.
+
+Het dashboard luistert standaard alleen op deze computer (127.0.0.1). Zet je het op het netwerk
+(`--host 0.0.0.0`), zet dan `DASHBOARD_TOKEN=...` in `.env`: de knoppen vragen er dan om.
 
 Elke ronde wordt volledig gelogd in `logs/decisions.jsonl` (alle scores, details, regime en beslissingen).
 De paper-state staat in `state/state.json`.
@@ -138,6 +181,20 @@ Beperkingen:
 - Niet in de backtest (geen gratis historie): orderboek, nieuws, Deribit-opties, OKX/Bybit, echte liquidaties, macro-kalender.
   Fear & Greed en Coinbase-premium zitten er wel in.
 - 21 dagen is kort: gebruik het om grove fouten te vinden, niet om parameters fijn af te stellen (overfitting).
+- Draai `record` (gebeurt ook automatisch binnen `run`, elk uur): dan bouw je een eigen archief op in `data/history/`
+  en kan de backtest later verder terug dan 30 dagen, inclusief echte OKX-liquidaties.
+
+De agents worden één keer per stap berekend en bewaard in `backtests/latest/cache.pkl`; `sensitivity` en
+`walkforward` spelen daarna alleen de beslislaag opnieuw af en zijn dus snel.
+
+### Gevoeligheid en walk-forward
+
+- `sensitivity`: draait de backtest opnieuw met elke belangrijke instelling 20% lager en hoger (thresholds, minimale
+  score, stopafstand, take-profit, trailing) en met functies uit (partial TP, trailing, tijdstop, limit entry).
+  Blijven alle varianten ongeveer even goed, dan is het resultaat robuust; valt het om bij een kleine wijziging,
+  dan is het waarschijnlijk toeval.
+- `walkforward --folds 3`: zoekt per periode de beste instellingen en test die op de periode erna (die hij niet
+  gezien heeft). Alleen wat daar standhoudt is echt.
 
 ### Evaluatie
 
@@ -189,9 +246,12 @@ btcbot/
   news_scoring.py    woordenlijst-scoring van headlines
   liquidation_map.py schatting van liquidation clusters
   trader/            trade_agent (regels), risk (sizing/SL/TP), models
-  brokers/           paper (simulatie), binance_live (ccxt)
+  brokers/           paper (simulatie met kosten en funding), binance_live (ccxt)
   backtest.py        historische replay zonder look-ahead
+  optimize.py        gevoeligheid en walk-forward
+  recorder.py        eigen data-archief
   evaluate.py        IC / hit rate / overlap / gewichtsvoorstel
+  dashboard/         web-dashboard (server.py + index.html, alleen standaardbibliotheek)
   engine.py          orchestratie van 1 ronde + loop
   __main__.py        CLI
 config.yaml          alle drempels, gewichten en regels

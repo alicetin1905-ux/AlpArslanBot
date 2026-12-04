@@ -243,6 +243,16 @@ backtest:
   sync_interval: 5m
   oi_history: 168
 
+recorder:                        # eigen archief van OI, long/short en liquidaties (draait mee in `run`)
+  enabled: true
+  interval_minutes: 60
+  dir: data/history
+
+dashboard:                       # python -m btcbot dashboard
+  host: 127.0.0.1                # alleen deze computer; op het netwerk: zet DASHBOARD_TOKEN in .env
+  port: 8080
+  reports_dir: backtests/latest  # waar backtest/evaluatie/gevoeligheid/walk-forward staan
+
 live:
   demo: true                     # true = Binance demo/testnet, false = ECHT GELD
   margin_mode: isolated

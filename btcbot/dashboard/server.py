@@ -14,6 +14,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -35,9 +36,27 @@ def _light(rec: dict) -> dict | None:
             "reason": d.get("reason"), "votes_long": d.get("votes_long"), "votes_short": d.get("votes_short"),
             "scores": {a["name"]: (round(float(a["score"]), 1) if a.get("ok") else None)
                        for a in rec.get("agents", [])},
+            "raw": {a["name"]: (round(float(a["raw_score"]), 1) if a.get("ok") and a.get("raw_score") is not None
+                                else None) for a in rec.get("agents", [])},
+            "sig": {a["name"]: (int(a.get("signal", 0)) if a.get("ok") else None) for a in rec.get("agents", [])},
         }
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def _flat_numbers(details: dict) -> dict[str, float]:
+    """Numeric values of an agent's details, nested dicts one level deep ("1h.adx")."""
+    out: dict[str, float] = {}
+    for k, v in (details or {}).items():
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)):
+            out[k] = float(v)
+        elif isinstance(v, dict):
+            for k2, v2 in v.items():
+                if isinstance(v2, (int, float)) and not isinstance(v2, bool):
+                    out[f"{k}.{k2}"] = float(v2)
+    return out
 
 
 class JournalCache:
@@ -49,6 +68,7 @@ class JournalCache:
         self.offset = 0
         self.rows: list[dict] = []
         self.last_full: dict | None = None
+        self.details: deque = deque(maxlen=2000)   # (ts, {agent: {key: number}}) for the agent pages
         self.lock = threading.Lock()
 
     def refresh(self) -> None:
@@ -58,6 +78,7 @@ class JournalCache:
             size = self.path.stat().st_size
             if size < self.offset:               # file was rotated / truncated
                 self.offset, self.rows = 0, []
+                self.details.clear()
             if size == self.offset:
                 return
             with self.path.open("rb") as fh:
@@ -78,6 +99,8 @@ class JournalCache:
                 if light:
                     self.rows.append(light)
                     self.last_full = rec
+                    self.details.append((light["ts"], {a["name"]: _flat_numbers(a.get("details"))
+                                                       for a in rec.get("agents", []) if a.get("ok")}))
             if len(self.rows) > self.keep:
                 self.rows = self.rows[-self.keep:]
 
@@ -134,6 +157,9 @@ class Dashboard:
         return {
             "mode": self.cfg.get("mode"), "demo": (self.cfg.get("live") or {}).get("demo", True),
             "symbol": self.cfg.get("symbol"), "now": now,
+            "loop_interval": float(self.cfg.get("loop_interval_seconds", 60)),
+            "min_weighted": {side: (self.cfg.get("trade_agent") or {}).get(side, {}).get("min_weighted_score")
+                             for side in ("long", "short")},
             "paused": (self.control / "PAUSE").exists(),
             "closing": (self.control / "CLOSE_NOW").exists(),
             "equity": equity, "starting_equity": st.get("starting_equity"),
@@ -165,6 +191,88 @@ class Dashboard:
         start = rows[0]["ts"] if rows else now
         trades = [t for t in self._state().get("trades", []) if t.get("closed_at", 0) >= start]
         return {"rows": rows, "trades": trades}
+
+    def _window(self, hours: float) -> list[dict]:
+        now = int(time.time() * 1000)
+        rows = self.journal.since(now - int(hours * 3_600_000), max_points=2000)
+        if not rows and self.journal.rows:
+            rows = self.journal.since(self.journal.rows[-1]["ts"] - int(hours * 3_600_000), max_points=2000)
+        return rows
+
+    def _evaluation(self) -> dict | None:
+        p = self.reports / "evaluation.json"
+        try:
+            return json.loads(p.read_text()) if p.exists() else None
+        except (OSError, ValueError):
+            return None
+
+    def agent(self, name: str, hours: float) -> dict:
+        """Everything the dashboard can show about one agent (or name == "trade": the trade agent)."""
+        self.journal.refresh()
+        last = self.journal.last_full or {}
+        rows = self._window(hours)
+        start = rows[0]["ts"] if rows else 0
+        ta = self.cfg.get("trade_agent") or {}
+        regime = last.get("regime") or {}
+        if name == "trade":
+            changes, prev = [], None
+            for r in rows:
+                key = r["action"]
+                if key != prev or key not in ("HOLD", "WAIT"):
+                    changes.append({k: r.get(k) for k in ("ts", "price", "action", "reason", "weighted",
+                                                          "votes_long", "votes_short")})
+                prev = key
+            return {
+                "kind": "trade", "name": "trade", "rules": ta,
+                "risk": self.cfg.get("risk") or {}, "signal_filter": self.cfg.get("signal_filter") or {},
+                "regime_cfg": self.cfg.get("regime") or {},
+                "decision": last.get("decision"), "regime": regime, "entry_block": last.get("entry_block"),
+                "signal_slot": last.get("signal_slot"), "price": last.get("price"), "atr": last.get("atr"),
+                "agents": last.get("agents", []), "ts": last.get("ts"),
+                "history": [{k: r.get(k) for k in ("ts", "price", "weighted", "action", "votes_long", "votes_short")}
+                            for r in rows],
+                "changes": changes[-200:][::-1],
+            }
+        current = next((a for a in last.get("agents", []) if a.get("name") == name), None)
+        acfg = (self.cfg.get("agents") or {}).get(name)
+        if current is None and acfg is None:
+            raise KeyError(name)
+        history = [{"ts": r["ts"], "price": r["price"], "score": r["scores"].get(name),
+                    "raw": (r.get("raw") or {}).get(name), "signal": (r.get("sig") or {}).get(name)} for r in rows]
+        series: dict[str, list] = {}
+        for ts, per_agent in list(self.journal.details):
+            if ts < start:
+                continue
+            for k, v in (per_agent.get(name) or {}).items():
+                series.setdefault(k, []).append([ts, v])
+        changes, prev = [], None
+        for h in history:
+            if h["signal"] is not None and h["signal"] != prev and prev is not None:
+                changes.append({"ts": h["ts"], "from": prev, "to": h["signal"], "score": h["score"], "price": h["price"]})
+            if h["signal"] is not None:
+                prev = h["signal"]
+        ev = self._evaluation()
+        evaluation = None
+        if ev and name in (ev.get("agents") or {}):
+            evaluation = {"main_horizon": ev.get("main_horizon"), **ev["agents"][name],
+                          "suggested_weight": (ev.get("suggested_weights") or {}).get(name),
+                          "redundant_with": [{"agent": p["b"] if p.get("a") == name else p.get("a"),
+                                              "corr": p.get("corr")}
+                                             for p in ev.get("redundant_pairs") or []
+                                             if name in (p.get("a"), p.get("b"))]}
+        groups = [g for g, members in (ta.get("groups") or {}).items() if name in members]
+        ok_agents = [a for a in last.get("agents", []) if a.get("ok")]
+        return {
+            "kind": "agent", "name": name, "current": current, "config": acfg or {},
+            "group": groups[0] if groups else None, "veto": name in (ta.get("veto_agents") or []),
+            "regime": {"name": regime.get("name"),
+                       "multiplier": (regime.get("multipliers") or {}).get(name, 1.0),
+                       "ignored_opposing": name in (regime.get("ignore_opposing") or [])},
+            "total_weight": sum(float(a.get("weight") or 0) for a in ok_agents),
+            "decision": last.get("decision"), "ts": last.get("ts"),
+            "history": history, "detail_series": series, "signal_changes": changes[-100:][::-1],
+            "evaluation": evaluation,
+        }
 
     def report_files(self) -> dict:
         out = {}
@@ -218,6 +326,13 @@ def make_handler(dash: Dashboard):
                 elif url.path == "/api/series":
                     hours = float(parse_qs(url.query).get("hours", ["24"])[0])
                     self._json(dash.series(max(1.0, min(hours, 24 * 90))))
+                elif url.path == "/api/agent":
+                    q = parse_qs(url.query)
+                    hours = float(q.get("hours", ["24"])[0])
+                    try:
+                        self._json(dash.agent(q.get("name", [""])[0], max(1.0, min(hours, 24 * 90))))
+                    except KeyError:
+                        self._json({"error": "onbekende agent"}, 404)
                 elif url.path == "/api/reports":
                     self._json(dash.report_files())
                 else:
