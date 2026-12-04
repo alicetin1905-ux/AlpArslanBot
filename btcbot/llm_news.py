@@ -120,10 +120,18 @@ class ClaudeHeadlineClassifier:
                 result = self._classify_batch(texts)
             except Exception as exc:
                 name = type(exc).__name__
+                text = str(exc).lower()
+                no_credentials = "api_key" in text or "authentication method" in text
                 if name in ("AuthenticationError", "PermissionDeniedError", "ImportError",
-                            "ModuleNotFoundError") or "api_key" in str(exc).lower():
+                            "ModuleNotFoundError") or no_credentials:
                     self.disabled_reason = f"{name}: {exc}"[:160]
-                    log.warning("AI-nieuwsclassificatie uitgeschakeld: %s", self.disabled_reason)
+                    if no_credentials:
+                        log.warning("AI-nieuwsclassificatie uit: geen Anthropic-sleutel gevonden, de woordenlijst "
+                                    "wordt gebruikt. Aanzetten: `ant auth login` of ANTHROPIC_API_KEY in .env "
+                                    "(uitzetten: agents.sentiment.news.llm.enabled: false)")
+                    else:
+                        log.warning("AI-nieuwsclassificatie uitgeschakeld, woordenlijst gebruikt: %s",
+                                    self.disabled_reason)
                 else:
                     log.warning("AI-nieuwsclassificatie mislukt (%s), woordenlijst gebruikt", name)
                 break
